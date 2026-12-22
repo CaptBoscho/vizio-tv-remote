@@ -63,6 +63,24 @@ val KEYS = mapOf(
     "POW_TOGGLE" to (11 to 2),
 )
 
+/**
+ * A launchable SmartCast app.
+ *
+ * [payloads] is tried in order. Prime Video genuinely differs by chipset
+ * (NAME_SPACE 2/APP_ID 4 on most sets, 3/3 on several MediaTek ones) and the
+ * TV reports CHIPSET as a bare integer that does not map to the keys VIZIO's
+ * own availability file uses. Trying the candidates is cheaper and more
+ * portable than a lookup table nobody can complete.
+ */
+data class AppDef(val label: String, val brand: Int, val payloads: List<Pair<Int, String>>)
+
+/** Source: VIZIO's app_availability_prod.json and the Vizio_SmartCast_API reference. */
+val APPS = listOf(
+    AppDef("Netflix", 0xFFE50914.toInt(), listOf(3 to "1")),
+    AppDef("Prime Video", 0xFF00A8E1.toInt(), listOf(2 to "4", 3 to "3")),
+    AppDef("Disney+", 0xFF0063E5.toInt(), listOf(2 to "75")),
+)
+
 /** A SmartCast device answering on the control port. */
 data class Found(val ip: String, val model: String)
 
@@ -168,6 +186,20 @@ class Tv(private val ip: String, private val token: String?) {
         return cur to list
     }
 
+    fun launch(app: AppDef) {
+        var last = "no response"
+        for ((ns, id) in app.payloads) {
+            val r = call(
+                "/app/launch",
+                """{"VALUE":{"MESSAGE":null,"NAME_SPACE":$ns,"APP_ID":"$id"}}""", "PUT"
+            )
+            val res = r.optJSONObject("STATUS")?.optString("RESULT") ?: ""
+            if (res.equals("SUCCESS", true)) return
+            last = res.ifEmpty { "no status" }
+        }
+        throw IllegalStateException("${app.label}: $last")
+    }
+
     fun setInput(cname: String) {
         val (_, hash) = currentInput()
         val r = call(
@@ -222,22 +254,45 @@ class MainActivity : Activity() {
 
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
-    private fun btn(label: String, accent: Int = 0, onTap: (View) -> Unit): Button =
+    /** Blends [c] over [bg] at [t], so brand colours sit in the dark theme. */
+    private fun mix(c: Int, bg: Int, t: Float): Int = Color.rgb(
+        (Color.red(bg) + (Color.red(c) - Color.red(bg)) * t).toInt(),
+        (Color.green(bg) + (Color.green(c) - Color.green(bg)) * t).toInt(),
+        (Color.blue(bg) + (Color.blue(c) - Color.blue(bg)) * t).toInt(),
+    )
+
+    private fun btn(
+        label: String, accent: Int = 0, brand: Int? = null, onTap: (View) -> Unit
+    ): Button =
         Button(this).apply {
             text = label
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            setTextColor(if (accent == 2) 0xFFFF8D98.toInt() else Color.WHITE)
+            val base = 0xFF101014.toInt()
+            setTextColor(
+                when {
+                    brand != null -> mix(brand, Color.WHITE, 0.55f)
+                    accent == 2 -> 0xFFFF8D98.toInt()
+                    else -> Color.WHITE
+                }
+            )
             background = GradientDrawable().apply {
                 cornerRadius = dp(13).toFloat()
                 setColor(
-                    when (accent) {
-                        2 -> 0xFF3A1418.toInt()
-                        1 -> 0xFF27272F.toInt()
+                    when {
+                        brand != null -> mix(brand, base, 0.20f)
+                        accent == 2 -> 0xFF3A1418.toInt()
+                        accent == 1 -> 0xFF27272F.toInt()
                         else -> 0xFF1C1C22.toInt()
                     }
                 )
-                setStroke(dp(1), if (accent == 2) 0xFF5E1F26.toInt() else 0xFF2C2C33.toInt())
+                setStroke(
+                    dp(1), when {
+                        brand != null -> mix(brand, base, 0.48f)
+                        accent == 2 -> 0xFF5E1F26.toInt()
+                        else -> 0xFF2C2C33.toInt()
+                    }
+                )
             }
             setPadding(0, dp(16), 0, dp(16))
             stateListAnimator = null
@@ -320,6 +375,10 @@ class MainActivity : Activity() {
         root.addView(grid(4,
             keyBtn("◀◀", "SEEK_BACK"), keyBtn("▶", "PLAY"),
             keyBtn("❙❙", "PAUSE"), keyBtn("▶▶", "SEEK_FWD")))
+        root.addView(heading("Apps"))
+        root.addView(grid(3, *APPS.map { a ->
+            btn(a.label, brand = a.brand) { bg { it.launch(a) } }
+        }.toTypedArray()))
         root.addView(heading("Inputs"))
         root.addView(inputRow)
         root.addView(status)
@@ -327,7 +386,6 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply {
             setBackgroundColor(0xFF101014.toInt())
             addView(root, MATCH_PARENT, WRAP_CONTENT)
-            clipToPadding = false
         }
         setContentView(scroll)
 

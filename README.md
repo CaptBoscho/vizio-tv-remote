@@ -4,6 +4,9 @@ An Android remote control for VIZIO SmartCast TVs. No ads, no account, no
 subscription, no tracking, no analytics. It talks to your TV over your own
 Wi-Fi and to nothing else.
 
+Full remote: D-pad, volume, channel, closed captions, playback, power, input
+switching, and one-tap launching of Netflix, Prime Video and Disney+.
+
 <img src="docs/screenshot.png" width="320" alt="VizRemote">
 
 ## Why
@@ -57,6 +60,10 @@ long-lived token, sent afterwards in an `AUTH` header.
 Key presses are `PUT /key_command/` with a `CODESET`/`CODE` pair. The code
 table in `MainActivity.kt` comes from [pyvizio](https://github.com/raman325/pyvizio).
 
+Apps launch via `PUT /app/launch` with a `NAME_SPACE`/`APP_ID` pair, taken from
+VIZIO's own `app_availability_prod.json` and the
+[Vizio_SmartCast_API](https://github.com/exiva/Vizio_SmartCast_API) reference.
+
 One wrinkle worth documenting, because it is not obvious and costs an hour if
 you hit it: the TV **reports** inputs by their display label (`HDMI-1`,
 `SMARTCAST`) but only **accepts** the internal name when you switch
@@ -78,7 +85,12 @@ you hit it: the TV **reports** inputs by their display label (`HDMI-1`,
   other phones.
 - Anyone on your Wi-Fi can pair with the TV. That is the TV's design, not this
   app's; a physical remote has the same property within line of sight.
-- No app launcher buttons (Netflix, etc.) and no volume readout yet.
+- **Prime Video is launched by trying two payloads.** Its `NAME_SPACE`/`APP_ID`
+  pair differs across chipsets, and the TV reports `CHIPSET` as a bare integer
+  that does not map onto the keys VIZIO's own availability file uses. The app
+  tries the common payload, then the MediaTek one. Netflix and Disney+ each
+  have a single known payload.
+- No volume readout yet.
 
 ## Zero dependencies
 
