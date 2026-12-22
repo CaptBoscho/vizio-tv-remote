@@ -1,0 +1,20 @@
+# Build output
+build/
+app/build/
+.gradle/
+local.properties
+
+# Signing material - never commit these
+*.jks
+*.keystore
+keystore.properties
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Release artifacts (attached to GitHub Releases instead)
+/VizRemote.apk
+*.idsig
+.kotlin/

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The pairing token is a credential for the user's TV. It stays on the
+     device it was paired on: no cloud backup, no device-to-device transfer. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="viz.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="viz.xml" />
+    </device-transfer>
+</data-extraction-rules>
