@@ -13,7 +13,10 @@ volume rocker because it is tall and the OK button because it is a ring, which
 matters when the room is dark and you are not looking at your phone. Pressing
 a sector lights it and fades out; that is the only animation in the app.
 
-<img src="docs/screenshot.png" width="320" alt="VizRemote">
+<p>
+<img src="docs/screenshot.png" width="300" alt="The remote, paired to a TV">
+<img src="docs/press.png" width="300" alt="Pressing the up sector of the navigation ring">
+</p>
 
 ## Why
 
