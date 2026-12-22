@@ -1,6 +1,18 @@
 package com.corbin.vizremote
 
 import android.app.Activity
+import android.animation.ValueAnimator
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.view.MotionEvent
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.min
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
@@ -19,7 +31,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.Button
 import android.widget.EditText
-import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -210,6 +222,11 @@ class Tv(private val ip: String, private val token: String?) {
         require(result == "SUCCESS") { "input $cname: $result" }
     }
 
+    /** The TV's own friendly name, e.g. "Living Room". */
+    fun name(): String = call("/state/device/deviceinfo", null, "GET")
+        .getJSONArray("ITEMS").getJSONObject(0).getJSONObject("VALUE")
+        .optString("CAST_NAME").ifEmpty { "Remote" }
+
     fun pairStart(): Long = call(
         "/pairing/start", """{"DEVICE_ID":"vizremote","DEVICE_NAME":"Android"}""", "PUT"
     ).getJSONObject("ITEM").getLong("PAIRING_REQ_TOKEN")
@@ -221,12 +238,290 @@ class Tv(private val ip: String, private val token: String?) {
     ).getJSONObject("ITEM").getString("AUTH_TOKEN")
 }
 
+/**
+ * The palette. A dark living room lit by a screen: layered blue-greys rather
+ * than black, so raised controls read by their own edge instead of by contrast.
+ */
+object Ink {
+    const val VOID = 0xFF080A0F.toInt()      // background
+    const val SLATE = 0xFF11151D.toInt()     // control face
+    const val RAISED = 0xFF1A2029.toInt()    // control face, lifted
+    const val EDGE = 0xFF2B3440.toInt()      // hairline
+    const val TEXT = 0xFFE6EAF2.toInt()
+    const val MUTED = 0xFF6B7687.toInt()
+    const val LIVE = 0xFF59D0E8.toInt()      // connected, current
+    const val HOT = 0xFFFF5A6E.toInt()       // power, failure
+}
+
+private fun medium() = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+private fun light() = Typeface.create("sans-serif-light", Typeface.NORMAL)
+
+/**
+ * The navigation ring: the one control you should be able to find without
+ * looking. A press lights its sector and fades out, which is the only motion
+ * in the app that is not a direct consequence of your thumb.
+ */
+class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
+
+    private val d = resources.displayMetrics.density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * d
+        color = Ink.EDGE
+    }
+    private val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Ink.TEXT }
+    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Ink.TEXT
+        textAlign = Paint.Align.CENTER
+        textSize = 16f * d
+        typeface = medium()
+    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private var lit: String? = null
+    private var glow = 0f
+    private var anim: ValueAnimator? = null
+
+    // Sector centres start at 12 o'clock and run clockwise.
+    private val sectors = listOf(
+        "UP" to -135f, "RIGHT" to -45f, "DOWN" to 45f, "LEFT" to 135f
+    )
+
+    init {
+        contentDescription = "Navigation pad. Up, down, left, right, and OK in the centre."
+        isHapticFeedbackEnabled = true
+    }
+
+    private val cx get() = width / 2f
+    private val cy get() = height / 2f
+    private val rOuter get() = min(width, height) / 2f - 1f * d
+    private val rInner get() = rOuter * 0.40f
+
+    override fun onDraw(c: Canvas) {
+        val ro = rOuter
+        val ri = rInner
+
+        // Face: a shallow top-to-bottom gradient reads as a raised surface.
+        fill.shader = LinearGradient(
+            0f, cy - ro, 0f, cy + ro, Ink.RAISED, Ink.SLATE, Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, ro, fill)
+        fill.shader = null
+
+        lit?.let { key ->
+            val start = sectors.first { it.first == key }.second
+            glowPaint.color = Color.argb(
+                (70 * glow).toInt(),
+                Color.red(Ink.LIVE), Color.green(Ink.LIVE), Color.blue(Ink.LIVE)
+            )
+            c.drawPath(sector(start, 90f, ri, ro), glowPaint)
+        }
+
+        c.drawCircle(cx, cy, ro, stroke)
+
+        // Faint dividers so the four zones are legible at a glance.
+        stroke.alpha = 90
+        for (deg in listOf(45f, 135f, 225f, 315f)) {
+            val r = Math.toRadians(deg.toDouble())
+            c.drawLine(
+                cx + (ri * Math.cos(r)).toFloat(), cy + (ri * Math.sin(r)).toFloat(),
+                cx + (ro * Math.cos(r)).toFloat(), cy + (ro * Math.sin(r)).toFloat(), stroke
+            )
+        }
+        stroke.alpha = 255
+
+        val mid = (ri + ro) / 2f
+        arrow(c, cx, cy - mid, 0f)
+        arrow(c, cx + mid, cy, 90f)
+        arrow(c, cx, cy + mid, 180f)
+        arrow(c, cx - mid, cy, 270f)
+
+        // Centre: lifted, so OK sits proud of the ring.
+        fill.color = Ink.RAISED
+        c.drawCircle(cx, cy, ri, fill)
+        if (lit == "OK") {
+            glowPaint.color = Color.argb(
+                (70 * glow).toInt(),
+                Color.red(Ink.LIVE), Color.green(Ink.LIVE), Color.blue(Ink.LIVE)
+            )
+            c.drawCircle(cx, cy, ri, glowPaint)
+        }
+        c.drawCircle(cx, cy, ri, stroke)
+        c.drawText("OK", cx, cy + label.textSize / 3f, label)
+    }
+
+    /** A filled triangle pointing away from the centre, rotated [deg] clockwise. */
+    private fun arrow(c: Canvas, x: Float, y: Float, deg: Float) {
+        val s = 8.5f * d
+        val p = Path().apply {
+            moveTo(0f, -s)
+            lineTo(s * 0.86f, s * 0.6f)
+            lineTo(-s * 0.86f, s * 0.6f)
+            close()
+        }
+        c.save()
+        c.translate(x, y)
+        c.rotate(deg)
+        c.drawPath(p, glyph)
+        c.restore()
+    }
+
+    private fun sector(start: Float, sweep: Float, ri: Float, ro: Float) = Path().apply {
+        arcTo(RectF(cx - ro, cy - ro, cx + ro, cy + ro), start, sweep)
+        arcTo(RectF(cx - ri, cy - ri, cx + ri, cy + ri), start + sweep, -sweep)
+        close()
+    }
+
+    private fun hit(x: Float, y: Float): String? {
+        val dist = hypot(x - cx, y - cy)
+        if (dist > rOuter) return null
+        if (dist < rInner) return "OK"
+        val deg = Math.toDegrees(atan2(y - cy, x - cx).toDouble()).toFloat()
+        return when {
+            deg >= -135f && deg < -45f -> "UP"
+            deg >= -45f && deg < 45f -> "RIGHT"
+            deg >= 45f && deg < 135f -> "DOWN"
+            else -> "LEFT"
+        }
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val key = hit(e.x, e.y) ?: return false
+                lit = key
+                glow = 1f
+                anim?.cancel()
+                invalidate()
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onKey(key)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                anim?.cancel()
+                anim = ValueAnimator.ofFloat(glow, 0f).apply {
+                    duration = 260
+                    addUpdateListener { glow = it.animatedValue as Float; invalidate() }
+                    start()
+                }
+                if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+}
+
+/**
+ * A volume or channel rocker: tall, so it is distinguishable from the ring by
+ * silhouette alone. Pressing a half lights that half only.
+ */
+class Rocker(
+    ctx: Context,
+    private val caption: String,
+    private val upKey: String,
+    private val downKey: String,
+    private val onKey: (String) -> Unit,
+) : View(ctx) {
+
+    private val d = resources.displayMetrics.density
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1f * d
+        color = Ink.EDGE
+    }
+    private val sign = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Ink.TEXT
+        textAlign = Paint.Align.CENTER
+        textSize = 22f * d
+        typeface = light()
+    }
+    private val cap = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Ink.MUTED
+        textAlign = Paint.Align.CENTER
+        textSize = 11f * d
+        typeface = medium()
+    }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    private var litTop: Boolean? = null
+    private var glow = 0f
+    private var anim: ValueAnimator? = null
+
+    init {
+        contentDescription = "$caption up and down"
+        isHapticFeedbackEnabled = true
+    }
+
+    override fun onDraw(c: Canvas) {
+        val r = width / 2f
+        val box = RectF(0.5f * d, 0.5f * d, width - 0.5f * d, height - 0.5f * d)
+        fill.shader = LinearGradient(
+            0f, 0f, 0f, height.toFloat(), Ink.RAISED, Ink.SLATE, Shader.TileMode.CLAMP
+        )
+        c.drawRoundRect(box, r, r, fill)
+        fill.shader = null
+
+        litTop?.let { top ->
+            c.save()
+            if (top) c.clipRect(0f, 0f, width.toFloat(), height / 2f)
+            else c.clipRect(0f, height / 2f, width.toFloat(), height.toFloat())
+            glowPaint.color = Color.argb(
+                (70 * glow).toInt(),
+                Color.red(Ink.LIVE), Color.green(Ink.LIVE), Color.blue(Ink.LIVE)
+            )
+            c.drawRoundRect(box, r, r, glowPaint)
+            c.restore()
+        }
+
+        c.drawRoundRect(box, r, r, stroke)
+
+        c.drawText("+", width / 2f, height * 0.22f + sign.textSize / 3f, sign)
+        c.drawText("−", width / 2f, height * 0.80f + sign.textSize / 3f, sign)
+        c.drawText(caption, width / 2f, height / 2f + cap.textSize / 3f, cap)
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val top = e.y < height / 2f
+                litTop = top
+                glow = 1f
+                anim?.cancel()
+                invalidate()
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                onKey(if (top) upKey else downKey)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                anim?.cancel()
+                anim = ValueAnimator.ofFloat(glow, 0f).apply {
+                    duration = 260
+                    addUpdateListener { glow = it.animatedValue as Float; invalidate() }
+                    start()
+                }
+                if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+}
+
 class MainActivity : Activity() {
 
     private val io = Executors.newSingleThreadExecutor()
     private val ui = Handler(Looper.getMainLooper())
-    private lateinit var status: TextView
-    private lateinit var inputRow: GridLayout
+    private lateinit var title: TextView
+    private lateinit var statusDot: View
+    private lateinit var note: TextView
+    private lateinit var inputRow: LinearLayout
     private var tv: Tv? = null
 
     private fun prefs() = getSharedPreferences("viz", Context.MODE_PRIVATE)
@@ -236,23 +531,106 @@ class MainActivity : Activity() {
 
     /** Runs [work] off the main thread; reports failures instead of swallowing them. */
     private fun bg(work: (Tv) -> Unit) {
-        val t = tv ?: return toast("Not set up yet - long-press the title")
+        val t = tv ?: return toast("Press and hold the name above to set up")
         io.execute {
             try {
                 work(t)
             } catch (e: Exception) {
                 Log.e("VizRemote", "request failed", e)
-                ui.post { fail(e.message ?: "failed") }
+                ui.post { fail(e.message ?: "That did not reach the TV") }
             }
         }
     }
 
     private fun fail(m: String) {
-        status.text = m
-        status.setTextColor(0xFFFF8D98.toInt())
+        note.text = m
+        note.setTextColor(Ink.HOT)
+        statusDot.background = dot(Ink.HOT)
     }
 
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
+
+    private fun dot(color: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(color)
+    }
+
+    /** A flat key: quiet by design, so the ring stays the thing you look at. */
+    private fun key(label: String, keyName: String) = pill(label) { bg { it.key(keyName) } }
+
+    private fun pill(label: String, brand: Int? = null, on: Boolean = false, tap: () -> Unit) =
+        TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(
+                when {
+                    brand != null -> mix(brand, Color.WHITE, 0.52f)
+                    on -> Ink.LIVE
+                    else -> Ink.TEXT
+                }
+            )
+            setPadding(dp(14), dp(11), dp(14), dp(11))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22).toFloat()
+                setColor(
+                    when {
+                        brand != null -> mix(brand, Ink.VOID, 0.22f)
+                        on -> mix(Ink.LIVE, Ink.VOID, 0.16f)
+                        else -> Ink.SLATE
+                    }
+                )
+                setStroke(
+                    dp(1), when {
+                        brand != null -> mix(brand, Ink.VOID, 0.50f)
+                        on -> mix(Ink.LIVE, Ink.VOID, 0.42f)
+                        else -> Ink.EDGE
+                    }
+                )
+            }
+            isClickable = true
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                tap()
+            }
+        }
+
+    /** A circular key. Power is the only warm thing on the screen. */
+    private fun roundIcon(icon: Int, keyName: String): View = ImageView(this).apply {
+        setImageResource(icon)
+        scaleType = ImageView.ScaleType.CENTER
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(mix(Ink.HOT, Ink.VOID, 0.18f))
+            setStroke(dp(1), mix(Ink.HOT, Ink.VOID, 0.46f))
+        }
+        contentDescription = "Power"
+        isClickable = true
+        setOnClickListener {
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            bg { it.key(keyName) }
+        }
+    }
+
+    private fun round(label: String, keyName: String, hot: Boolean = false) =
+        TextView(this).apply {
+            text = label
+            gravity = Gravity.CENTER
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(if (hot) Ink.HOT else Ink.TEXT)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(if (hot) mix(Ink.HOT, Ink.VOID, 0.18f) else Ink.SLATE)
+                setStroke(dp(1), if (hot) mix(Ink.HOT, Ink.VOID, 0.46f) else Ink.EDGE)
+            }
+            isClickable = true
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                bg { it.key(keyName) }
+            }
+        }
 
     /** Blends [c] over [bg] at [t], so brand colours sit in the dark theme. */
     private fun mix(c: Int, bg: Int, t: Float): Int = Color.rgb(
@@ -261,136 +639,123 @@ class MainActivity : Activity() {
         (Color.blue(bg) + (Color.blue(c) - Color.blue(bg)) * t).toInt(),
     )
 
-    private fun btn(
-        label: String, accent: Int = 0, brand: Int? = null, onTap: (View) -> Unit
-    ): Button =
-        Button(this).apply {
-            text = label
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-            val base = 0xFF101014.toInt()
-            setTextColor(
-                when {
-                    brand != null -> mix(brand, Color.WHITE, 0.55f)
-                    accent == 2 -> 0xFFFF8D98.toInt()
-                    else -> Color.WHITE
-                }
-            )
-            background = GradientDrawable().apply {
-                cornerRadius = dp(13).toFloat()
-                setColor(
-                    when {
-                        brand != null -> mix(brand, base, 0.20f)
-                        accent == 2 -> 0xFF3A1418.toInt()
-                        accent == 1 -> 0xFF27272F.toInt()
-                        else -> 0xFF1C1C22.toInt()
-                    }
+    private fun row(vararg views: View, gap: Int = 8, weighted: Boolean = true) =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            views.forEachIndexed { i, v ->
+                val lp = LinearLayout.LayoutParams(
+                    if (weighted) 0 else WRAP_CONTENT, WRAP_CONTENT,
+                    if (weighted) 1f else 0f
                 )
-                setStroke(
-                    dp(1), when {
-                        brand != null -> mix(brand, base, 0.48f)
-                        accent == 2 -> 0xFF5E1F26.toInt()
-                        else -> 0xFF2C2C33.toInt()
-                    }
-                )
-            }
-            setPadding(0, dp(16), 0, dp(16))
-            stateListAnimator = null
-            setOnClickListener {
-                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                onTap(it)
+                if (i > 0) lp.leftMargin = dp(gap)
+                addView(v, lp)
             }
         }
-
-    private fun grid(cols: Int, vararg cells: View?) = GridLayout(this).apply {
-        columnCount = cols
-        cells.forEach { v ->
-            val lp = GridLayout.LayoutParams().apply {
-                width = 0
-                height = WRAP_CONTENT
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(dp(4), dp(4), dp(4), dp(4))
-            }
-            addView(v ?: View(this@MainActivity), lp)
-        }
-    }
-
-    private fun heading(t: String) = TextView(this).apply {
-        text = t.uppercase()
-        setTextColor(0xFF71717D.toInt())
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-        letterSpacing = 0.09f
-        setPadding(dp(6), dp(18), 0, dp(4))
-    }
-
-    private fun keyBtn(label: String, key: String, accent: Int = 0) =
-        btn(label, accent) { bg { it.key(key) } }
 
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
-        window.statusBarColor = 0xFF101014.toInt()
-        window.navigationBarColor = 0xFF101014.toInt()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFF101014.toInt())
-            setPadding(dp(10), dp(14), dp(10), dp(28))
+            setPadding(dp(22), dp(10), dp(22), dp(26))
         }
 
-        val title = TextView(this).apply {
-            text = "TV Remote"
-            setTextColor(0xFFE8E8EA.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(6), 0, 0, dp(10))
+        title = TextView(this).apply {
+            text = "Remote"
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            setTextColor(Ink.TEXT)
+            letterSpacing = -0.01f
             setOnLongClickListener { setupDialog(); true }
         }
+        statusDot = View(this).apply { background = dot(Ink.MUTED) }
 
-        status = TextView(this).apply {
-            setTextColor(0xFF71717D.toInt())
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(14), 0, 0)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(statusDot, LinearLayout.LayoutParams(dp(9), dp(9)))
+            setPadding(dp(4), dp(6), dp(4), dp(18))
         }
 
-        inputRow = grid(3)
+        // Ring flanked by rockers: three distinct silhouettes, found by feel.
+        val ring = NavRing(this) { k -> bg { it.key(k) } }
+        val vol = Rocker(this, "Vol", "VOL_UP", "VOL_DOWN") { k -> bg { it.key(k) } }
+        val ch = Rocker(this, "Ch", "CH_UP", "CH_DOWN") { k -> bg { it.key(k) } }
 
-        root.addView(title)
-        root.addView(grid(3,
-            keyBtn("Power", "POW_TOGGLE", 2),
-            keyBtn("Input", "INPUT_NEXT"),
-            keyBtn("Home", "HOME")))
-        root.addView(heading("Navigate"))
-        root.addView(grid(3,
-            null, keyBtn("▲", "UP"), null,
-            keyBtn("◀", "LEFT"), keyBtn("OK", "OK", 1), keyBtn("▶", "RIGHT"),
-            null, keyBtn("▼", "DOWN"), null))
-        root.addView(grid(4,
-            keyBtn("Back", "BACK"), keyBtn("Menu", "MENU"),
-            keyBtn("Exit", "EXIT"), keyBtn("Info", "INFO")))
-        root.addView(heading("Volume & Channel"))
-        root.addView(grid(3,
-            keyBtn("Vol +", "VOL_UP"), keyBtn("Mute", "MUTE_TOGGLE"), keyBtn("Ch +", "CH_UP"),
-            keyBtn("Vol −", "VOL_DOWN"), keyBtn("CC", "CC_TOGGLE"), keyBtn("Ch −", "CH_DOWN")))
-        root.addView(heading("Playback"))
-        root.addView(grid(4,
-            keyBtn("◀◀", "SEEK_BACK"), keyBtn("▶", "PLAY"),
-            keyBtn("❙❙", "PAUSE"), keyBtn("▶▶", "SEEK_FWD")))
-        root.addView(heading("Apps"))
-        root.addView(grid(3, *APPS.map { a ->
-            btn(a.label, brand = a.brand) { bg { it.launch(a) } }
-        }.toTypedArray()))
-        root.addView(heading("Inputs"))
+        val centre = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(vol, LinearLayout.LayoutParams(dp(62), dp(196)))
+            addView(ring, LinearLayout.LayoutParams(0, dp(252), 1f).apply {
+                leftMargin = dp(14); rightMargin = dp(14)
+            })
+            addView(ch, LinearLayout.LayoutParams(dp(62), dp(196)))
+        }
+
+        note = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextColor(Ink.MUTED)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18), 0, 0)
+        }
+
+        inputRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun gap(h: Int) = View(this).also {
+            root.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, dp(h)))
+        }
+
+        root.addView(header)
+        // Fixed-size circles, centred: four stretched ovals read as filler,
+        // four deliberate discs read as a control cluster.
+        val keyRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            listOf(
+                roundIcon(R.drawable.ic_power, "POW_TOGGLE"),
+                round("Home", "HOME"),
+                round("Input", "INPUT_NEXT"),
+                round("Mute", "MUTE_TOGGLE"),
+            ).forEachIndexed { i, v ->
+                addView(v, LinearLayout.LayoutParams(dp(74), dp(74)).apply {
+                    if (i > 0) leftMargin = dp(16)
+                })
+            }
+        }
+        root.addView(keyRow)
+        gap(20)
+        root.addView(centre)
+        gap(24)
+        root.addView(row(
+            key("Back", "BACK"), key("Menu", "MENU"),
+            key("Exit", "EXIT"), key("Info", "INFO"), key("CC", "CC_TOGGLE"),
+            gap = 6,
+        ))
+        gap(10)
+        root.addView(row(
+            key("◀◀", "SEEK_BACK"), key("▶", "PLAY"),
+            key("❙❙", "PAUSE"), key("▶▶", "SEEK_FWD"),
+            gap = 6,
+        ))
+        gap(22)
+        root.addView(row(*APPS.map { a ->
+            pill(a.label, brand = a.brand) { bg { it.launch(a) } }
+        }.toTypedArray(), gap = 8))
+        gap(14)
         root.addView(inputRow)
-        root.addView(status)
+        root.addView(note)
 
+        root.gravity = Gravity.CENTER_VERTICAL
         val scroll = ScrollView(this).apply {
-            setBackgroundColor(0xFF101014.toInt())
+            setBackgroundColor(Ink.VOID)
+            isFillViewport = true
             addView(root, MATCH_PARENT, WRAP_CONTENT)
         }
         setContentView(scroll)
 
         // Edge-to-edge is mandatory from Android 15, so inset the content ourselves
-        // or the title hides under the status bar and the last row under the nav bar.
+        // or the header hides under the status bar and the last row under the nav bar.
         scroll.setOnApplyWindowInsetsListener { v, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars())
             v.setPadding(0, bars.top, 0, bars.bottom)
@@ -400,11 +765,15 @@ class MainActivity : Activity() {
         load()
     }
 
+    private fun LinearLayout.children() = (0 until childCount).map { getChildAt(it) }
+
     private fun load() {
         val ip = prefs().getString("ip", null)
         val token = prefs().getString("token", null)
         if (ip == null || token == null) {
-            status.text = "Long-press the title to set up"
+            note.text = "Press and hold “Remote” to find your TV"
+            note.setTextColor(Ink.MUTED)
+            statusDot.background = dot(Ink.MUTED)
             return
         }
         tv = Tv(ip, token)
@@ -412,22 +781,24 @@ class MainActivity : Activity() {
     }
 
     private fun refreshInputs(): Unit = bg { t ->
+        val name = runCatching { t.name() }.getOrDefault("Remote")
         val (cur, names) = t.inputs()
         ui.post {
+            title.text = name
+            statusDot.background = dot(Ink.LIVE)
+            note.text = ""
             inputRow.removeAllViews()
-            names.forEach { n ->
-                val b = btn(n.label, if (n.label == cur) 1 else 0) {
-                    bg { d -> d.setInput(n.cname); ui.post { refreshInputs() } }
+            names.chunked(3).forEachIndexed { i, chunk ->
+                val chips = chunk.map { n ->
+                    pill(n.label, on = n.label == cur) {
+                        bg { d -> d.setInput(n.cname); ui.post { refreshInputs() } }
+                    }
                 }
-                inputRow.addView(b, GridLayout.LayoutParams().apply {
-                    width = 0
-                    height = WRAP_CONTENT
-                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(dp(4), dp(4), dp(4), dp(4))
+                val r = row(*chips.toTypedArray(), gap = 8)
+                inputRow.addView(r, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    if (i > 0) topMargin = dp(8)
                 })
             }
-            status.text = "Connected · $cur"
-            status.setTextColor(0xFF6EE7A0.toInt())
         }
     }
 

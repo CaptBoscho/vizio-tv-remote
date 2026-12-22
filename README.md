@@ -4,8 +4,14 @@ An Android remote control for VIZIO SmartCast TVs. No ads, no account, no
 subscription, no tracking, no analytics. It talks to your TV over your own
 Wi-Fi and to nothing else.
 
-Full remote: D-pad, volume, channel, closed captions, playback, power, input
-switching, and one-tap launching of Netflix, Prime Video and Disney+.
+Full remote: navigation ring, volume, channel, closed captions, playback,
+power, input switching, and one-tap launching of Netflix, Prime Video and
+Disney+.
+
+The controls are shape-coded, the way a physical remote is. You find the
+volume rocker because it is tall and the OK button because it is a ring, which
+matters when the room is dark and you are not looking at your phone. Pressing
+a sector lights it and fades out; that is the only animation in the app.
 
 <img src="docs/screenshot.png" width="320" alt="VizRemote">
 
@@ -91,6 +97,10 @@ you hit it: the TV **reports** inputs by their display label (`HDMI-1`,
   tries the common payload, then the MediaTek one. Netflix and Disney+ each
   have a single known payload.
 - No volume readout yet.
+- **The navigation ring is one accessibility node, not five.** TalkBack
+  announces it as a pad rather than offering Up/Down/Left/Right separately.
+  Splitting it properly needs an `AccessibilityNodeProvider`, which is on the
+  list. Every other control is a normal focusable view.
 
 ## Zero dependencies
 
