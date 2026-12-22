@@ -45,7 +45,13 @@ expected for any app that does not come from the Play Store.
 3. Tap **Start**. A 4-digit PIN appears on the TV.
 4. Type the PIN and tap **Pair**.
 
-The pairing token is saved on the device. You only do this once. Long-press the
+The pairing token is saved on the device. You only do this once.
+
+**Several phones can stay paired at the same time.** The TV keeps one token per
+device identity, so each install generates its own on first run. Before v1.3.0
+every install identified itself as `vizremote`, which meant pairing a second
+phone silently revoked the first phone's token; if you hit that, re-pair and it
+will not happen again. Long-press the
 title again any time to re-pair, which is also how you recover if your TV's IP
 changes.
 

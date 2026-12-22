@@ -17,6 +17,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.os.Handler
@@ -44,6 +45,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URL
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -227,13 +229,14 @@ class Tv(private val ip: String, private val token: String?) {
         .getJSONArray("ITEMS").getJSONObject(0).getJSONObject("VALUE")
         .optString("CAST_NAME").ifEmpty { "Remote" }
 
-    fun pairStart(): Long = call(
-        "/pairing/start", """{"DEVICE_ID":"vizremote","DEVICE_NAME":"Android"}""", "PUT"
+    fun pairStart(deviceId: String, deviceName: String): Long = call(
+        "/pairing/start",
+        """{"DEVICE_ID":"$deviceId","DEVICE_NAME":"$deviceName"}""", "PUT"
     ).getJSONObject("ITEM").getLong("PAIRING_REQ_TOKEN")
 
-    fun pairFinish(pin: String, reqToken: Long): String = call(
+    fun pairFinish(pin: String, reqToken: Long, deviceId: String): String = call(
         "/pairing/pair",
-        """{"DEVICE_ID":"vizremote","CHALLENGE_TYPE":1,"RESPONSE_VALUE":"$pin","PAIRING_REQ_TOKEN":$reqToken}""",
+        """{"DEVICE_ID":"$deviceId","CHALLENGE_TYPE":1,"RESPONSE_VALUE":"$pin","PAIRING_REQ_TOKEN":$reqToken}""",
         "PUT"
     ).getJSONObject("ITEM").getString("AUTH_TOKEN")
 }
@@ -525,6 +528,18 @@ class MainActivity : Activity() {
     private var tv: Tv? = null
 
     private fun prefs() = getSharedPreferences("viz", Context.MODE_PRIVATE)
+
+    /**
+     * This install's identity to the TV, generated once and kept.
+     *
+     * The TV stores one token per DEVICE_ID, so a fixed string means pairing a
+     * second phone silently revokes the first one's token. Per-install ids let
+     * a household keep several remotes paired at the same time.
+     */
+    private fun deviceId(): String = prefs().getString("device_id", null)
+        ?: ("vizremote-" + UUID.randomUUID().toString().take(8)).also {
+            prefs().edit().putString("device_id", it).apply()
+        }
     private fun dp(v: Int) = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics
     ).toInt()
@@ -843,7 +858,7 @@ class MainActivity : Activity() {
             dlg.dismiss()
             io.execute {
                 try {
-                    val req = Tv(ip, null).pairStart()
+                    val req = Tv(ip, null).pairStart(deviceId(), Build.MODEL ?: "Android")
                     ui.post { pinDialog(ip, req) }
                 } catch (e: Exception) {
                     Log.e("VizRemote", "pairStart failed", e)
@@ -865,7 +880,7 @@ class MainActivity : Activity() {
                 val pin = pinBox.text.toString().trim()
                 io.execute {
                     try {
-                        val auth = Tv(ip, null).pairFinish(pin, reqToken)
+                        val auth = Tv(ip, null).pairFinish(pin, reqToken, deviceId())
                         prefs().edit().putString("ip", ip).putString("token", auth).apply()
                         ui.post { toast("Paired"); load() }
                     } catch (e: Exception) {
