@@ -167,7 +167,18 @@ class Tv(private val ip: String, private val token: String?) {
         return try {
             val s = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)
                 .bufferedReader().use(BufferedReader::readText)
-            JSONObject(s)
+            val json = JSONObject(s)
+            // Say what happened. Without this the caller trips over a missing
+            // field and reports a JSON parse error instead of the real cause.
+            when (json.optJSONObject("STATUS")?.optString("RESULT")) {
+                "REQUIRES_PAIRING" ->
+                    throw IllegalStateException("Not paired any more. Tap to pair again.")
+                "BLOCKED" ->
+                    throw IllegalStateException("The TV refused that. Another remote may be pairing.")
+                "URI_NOT_FOUND" ->
+                    throw IllegalStateException("This TV does not support that ($path).")
+            }
+            json
         } finally {
             c.disconnect()
         }
@@ -313,7 +324,8 @@ class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
         fill.shader = null
 
         lit?.let { key ->
-            val start = sectors.first { it.first == key }.second
+            // OK is lit by the centre circle below, not by a ring sector.
+            val start = sectors.firstOrNull { it.first == key }?.second ?: return@let
             glowPaint.color = Color.argb(
                 (70 * glow).toInt(),
                 Color.red(Ink.LIVE), Color.green(Ink.LIVE), Color.blue(Ink.LIVE)
@@ -546,7 +558,7 @@ class MainActivity : Activity() {
 
     /** Runs [work] off the main thread; reports failures instead of swallowing them. */
     private fun bg(work: (Tv) -> Unit) {
-        val t = tv ?: return toast("Press and hold the name above to set up")
+        val t = tv ?: return toast("Not set up yet")
         io.execute {
             try {
                 work(t)
@@ -558,9 +570,25 @@ class MainActivity : Activity() {
     }
 
     private fun fail(m: String) {
-        note.text = m
-        note.setTextColor(Ink.HOT)
+        // Anything that mentions pairing is recoverable by pairing, so make the
+        // message itself the button rather than pointing at a heading whose text
+        // changes once the TV is known.
+        val canPair = m.contains("paired", ignoreCase = true)
+        say(m, Ink.HOT, action = canPair)
         statusDot.background = dot(Ink.HOT)
+    }
+
+    /** The footer: a sentence, and when [action] is set, a thing you can press. */
+    private fun say(text: String, color: Int, action: Boolean) {
+        note.text = text
+        note.setTextColor(color)
+        note.isClickable = action
+        note.background = if (action) GradientDrawable().apply {
+            cornerRadius = dp(22).toFloat()
+            setColor(Ink.SLATE)
+            setStroke(dp(1), Ink.EDGE)
+        } else null
+        note.setPadding(dp(18), dp(12), dp(18), dp(12))
     }
 
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
@@ -709,10 +737,10 @@ class MainActivity : Activity() {
         }
 
         note = TextView(this).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(Ink.MUTED)
             gravity = Gravity.CENTER
-            setPadding(0, dp(18), 0, 0)
+            setOnClickListener { setupDialog() }
         }
 
         inputRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -759,7 +787,10 @@ class MainActivity : Activity() {
         }.toTypedArray(), gap = 8))
         gap(14)
         root.addView(inputRow)
-        root.addView(note)
+        root.addView(note, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(20)
+        })
 
         root.gravity = Gravity.CENTER_VERTICAL
         val scroll = ScrollView(this).apply {
@@ -786,8 +817,7 @@ class MainActivity : Activity() {
         val ip = prefs().getString("ip", null)
         val token = prefs().getString("token", null)
         if (ip == null || token == null) {
-            note.text = "Press and hold “Remote” to find your TV"
-            note.setTextColor(Ink.MUTED)
+            say("Find my TV", Ink.TEXT, action = true)
             statusDot.background = dot(Ink.MUTED)
             return
         }
@@ -801,7 +831,7 @@ class MainActivity : Activity() {
         ui.post {
             title.text = name
             statusDot.background = dot(Ink.LIVE)
-            note.text = ""
+            say("", Ink.MUTED, action = false)
             inputRow.removeAllViews()
             names.chunked(3).forEachIndexed { i, chunk ->
                 val chips = chunk.map { n ->
