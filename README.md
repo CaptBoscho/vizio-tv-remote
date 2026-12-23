@@ -52,8 +52,8 @@ Settings are saved on the device. You only do this once per TV.
 
 ## Several TVs
 
-Tap the name at the top to switch between TVs, add another, or forget the one
-you are on. Each TV keeps its own pairing, so a VIZIO in one room and a Roku in
+Tap the name at the top — the one with the caret beside it — to switch between
+TVs, add another, or forget the one you are on. Each TV keeps its own pairing, so a VIZIO in one room and a Roku in
 another live side by side.
 
 ### If your Roku ignores every button

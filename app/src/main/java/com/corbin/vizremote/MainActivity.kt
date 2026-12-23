@@ -23,6 +23,7 @@ import android.util.Log
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -888,6 +889,18 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             setTextColor(Ink.TEXT)
             letterSpacing = -0.01f
+            // A name on its own looks like a label. The caret and the ripple
+            // are what say it opens something.
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = resources.displayMetrics.widthPixels - dp(96)
+            compoundDrawablePadding = dp(7)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_caret, 0)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            background = this@MainActivity.obtainStyledAttributes(
+                intArrayOf(android.R.attr.selectableItemBackground)
+            ).let { a -> a.getDrawable(0).also { a.recycle() } }
+            contentDescription = "Current TV. Tap to switch TVs or add one."
             setOnClickListener { pickerDialog() }
             setOnLongClickListener { setupDialog(); true }
         }
@@ -896,7 +909,10 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(title, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            // The title wraps its text so the caret sits beside the name
+            // rather than way out at the edge; the spacer holds the dot right.
+            addView(title, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, dp(1), 1f))
             addView(statusDot, LinearLayout.LayoutParams(dp(9), dp(9)))
             setPadding(dp(4), dp(6), dp(4), dp(18))
         }
