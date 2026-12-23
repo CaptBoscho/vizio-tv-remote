@@ -59,9 +59,15 @@ another live side by side.
 ### If your Roku ignores every button
 
 Roku ships some sets with mobile control restricted, and they refuse key
-presses with HTTP 403 while still answering their own name. The app says so
-when it happens. On the TV go to **Settings → System → Advanced system
-settings → Control by mobile apps → Network access** and set it to **Default**.
+presses and app launches with HTTP 403 and "ECP command not allowed in Limited
+mode", while still answering their own name. The app says so when it happens.
+On the TV go to **Settings → System → Advanced system settings → Control by
+mobile apps → Network access** and set it to **Permissive** (some firmware
+calls it Enabled). **Default is not enough** — that is the restricted setting.
+The change takes effect immediately.
+
+A Roku in this state still reports `ecp-setting-mode` as `enabled` in its own
+device info, so there is no way to warn about it before a button is pressed.
 
 **Several phones can stay paired at the same time.** The TV keeps one token per
 device identity, so each install generates its own on first run. Before v1.3.0

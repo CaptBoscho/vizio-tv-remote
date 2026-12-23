@@ -369,10 +369,12 @@ class RokuTv(private val ip: String) : Remote {
         return try {
             if (method == "POST") c.outputStream.use { }
             when (val code = c.responseCode) {
+                // Not detectable in advance: a Roku in this state still
+                // reports ecp-setting-mode as "enabled" in its device info.
                 403 -> throw IllegalStateException(
                     "This Roku only allows limited control. On the TV: Settings, " +
                         "System, Advanced system settings, Control by mobile apps, " +
-                        "Network access, Default."
+                        "Network access, Permissive. Default is not enough."
                 )
                 in 200..299 -> c.inputStream.bufferedReader().use(BufferedReader::readText)
                 else -> throw IllegalStateException("The Roku answered $code")
