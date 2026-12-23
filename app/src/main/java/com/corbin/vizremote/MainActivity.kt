@@ -270,8 +270,14 @@ class VizioTv(private val ip: String, private val token: String?) : Remote {
     override fun launch(app: AppDef) {
         val tries = VIZIO_APPS[app.label]
             ?: throw IllegalStateException("No VIZIO id for ${app.label}")
+        val memo = "$ip/${app.label}"
+        // Put whatever worked here before at the front: ruling out a wrong
+        // candidate costs seconds, and a TV does not change chipset.
+        val order = learned[memo]?.let { w -> listOf(w) + (tries - w) } ?: tries
+
         var last = "no response"
-        for ((ns, id) in tries) {
+        for (candidate in order) {
+            val (ns, id) = candidate
             val r = call(
                 "/app/launch",
                 """{"VALUE":{"MESSAGE":null,"NAME_SPACE":$ns,"APP_ID":"$id"}}""", "PUT"
@@ -281,12 +287,21 @@ class VizioTv(private val ip: String, private val token: String?) : Remote {
                 last = res.ifEmpty { "no status" }
                 continue
             }
-            // The TV answers SUCCESS for a namespace it does not actually carry,
-            // so ask what is running rather than believe it. Without this the
-            // first candidate always wins and the rest are never reached.
             if (tries.size == 1) return
-            Thread.sleep(1500)
-            if (running()?.equals(ns to id) != false) return
+
+            // The TV answers SUCCESS for a namespace it does not actually
+            // carry, so ask what is on screen rather than believe it. A cold
+            // app takes a few seconds to appear, so watch for it instead of
+            // looking once: a single early glance reads as failure and moves
+            // on while the app is still starting.
+            repeat(9) {
+                Thread.sleep(600)
+                val now = running() ?: return   // this TV will not say; trust it
+                if (now == candidate) {
+                    learned[memo] = candidate
+                    return
+                }
+            }
             last = "the TV said yes but did not open it"
         }
         throw IllegalStateException("${app.label}: $last")
@@ -297,6 +312,13 @@ class VizioTv(private val ip: String, private val token: String?) : Remote {
         val v = call("/app/current", null, "GET").getJSONObject("ITEM").getJSONObject("VALUE")
         v.getInt("NAME_SPACE") to v.getString("APP_ID")
     }.getOrNull()
+
+    companion object {
+        /** The payload that actually opened an app, per TV and app name. */
+        private val learned = java.util.Collections.synchronizedMap(
+            mutableMapOf<String, Pair<Int, String>>()
+        )
+    }
 
     override fun setInput(cname: String) {
         val (_, hash) = currentInput()
@@ -744,26 +766,69 @@ class MainActivity : Activity() {
                 work(t)
             } catch (e: Exception) {
                 Log.e("VizRemote", "request failed", e)
-                ui.post { fail(e.message ?: "That did not reach the TV") }
+                val label = current?.label ?: "the TV"
+                val msg = when (e) {
+                    is java.net.ConnectException,
+                    is java.net.SocketTimeoutException,
+                    is java.net.NoRouteToHostException,
+                    is java.net.UnknownHostException ->
+                        "Can't reach $label. Is this phone on the same Wi-Fi?"
+                    else -> e.message ?: "That did not reach $label"
+                }
+                ui.post { fail(msg) }
             }
         }
     }
 
+    /** Reports [m], and offers the way out of it when there is one. */
     private fun fail(m: String) {
-        // Anything that mentions pairing is recoverable by pairing, so make the
-        // message itself the button rather than pointing at a heading whose text
-        // changes once the TV is known.
-        val canPair = m.contains("paired", ignoreCase = true)
-        say(m, Ink.HOT, action = canPair)
+        say(
+            m, Ink.HOT,
+            when {
+                m.contains("paired", true) -> ({ setupDialog() })
+                m.contains("reach", true) -> ({ relocate() })
+                else -> null
+            }
+        )
         statusDot.background = dot(Ink.HOT)
     }
 
-    /** The footer: a sentence, and when [action] is set, a thing you can press. */
-    private fun say(text: String, color: Int, action: Boolean) {
+    /**
+     * The TV stopped answering where we left it, so look for it again.
+     *
+     * A pairing token belongs to this install rather than to an address, so it
+     * survives the TV landing on a different one after a DHCP lease expires.
+     */
+    private fun relocate() {
+        val tv = current ?: return setupDialog()
+        say("Looking for ${tv.label}...", Ink.MUTED)
+        io.execute {
+            val others = saved().filterNot { it.ip == tv.ip }.map { it.ip }
+            val hit = runCatching {
+                Discovery.scan().firstOrNull { it.brand == tv.brand && it.ip !in others }
+            }.getOrNull()
+            ui.post {
+                if (hit == null) {
+                    say(
+                        "Still cannot find ${tv.label}. Check the TV is on, and that " +
+                            "this phone is on the same Wi-Fi.", Ink.HOT, { relocate() }
+                    )
+                    return@post
+                }
+                keep(tv.copy(ip = hit.ip))
+                if (hit.ip != tv.ip) toast("Moved to ${hit.ip}")
+                load()
+            }
+        }
+    }
+
+    /** The footer: a sentence, and when [action] is given, a thing you can press. */
+    private fun say(text: String, color: Int, action: (() -> Unit)? = null) {
         note.text = text
         note.setTextColor(color)
-        note.isClickable = action
-        note.background = if (action) GradientDrawable().apply {
+        note.isClickable = action != null
+        note.setOnClickListener { action?.invoke() }
+        note.background = if (action != null) GradientDrawable().apply {
             cornerRadius = dp(22).toFloat()
             setColor(Ink.SLATE)
             setStroke(dp(1), Ink.EDGE)
@@ -936,7 +1001,6 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(Ink.MUTED)
             gravity = Gravity.CENTER
-            setOnClickListener { setupDialog() }
         }
 
         inputRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1013,7 +1077,7 @@ class MainActivity : Activity() {
         val list = saved()
         if (list.isEmpty()) {
             title.text = "Remote"
-            say("Find my TV", Ink.TEXT, action = true)
+            say("Find my TV", Ink.TEXT) { setupDialog() }
             statusDot.background = dot(Ink.MUTED)
             return
         }
@@ -1065,7 +1129,7 @@ class MainActivity : Activity() {
                 current = renamed
             }
             statusDot.background = dot(Ink.LIVE)
-            say("", Ink.MUTED, action = false)
+            say("", Ink.MUTED)
             inputRow.removeAllViews()
             names.chunked(3).forEachIndexed { i, chunk ->
                 val chips = chunk.map { n ->

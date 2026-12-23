@@ -67,9 +67,12 @@ settings → Control by mobile apps → Network access** and set it to **Default
 device identity, so each install generates its own on first run. Before v1.3.0
 every install identified itself as `vizremote`, which meant pairing a second
 phone silently revoked the first phone's token; if you hit that, re-pair and it
-will not happen again. Long-press the
-title again any time to re-pair, which is also how you recover if your TV's IP
-changes.
+will not happen again. Long-press the title any time to re-pair.
+
+If the TV stops answering because DHCP moved it, the app says so and the
+message itself is a button: tap it and the app rescans and follows the TV to
+its new address. The pairing token belongs to the install rather than to an
+address, so it survives the move.
 
 ## Build from source
 
@@ -129,10 +132,14 @@ is plain HTTP on port 8060 with no pairing and no auth: `POST /keypress/<key>`,
 - **Prime Video is launched by trying two payloads, and checking.** Its
   `NAME_SPACE`/`APP_ID` pair differs across chipsets, and the TV reports
   `CHIPSET` as a bare integer that does not map onto the keys VIZIO's own
-  availability file uses. The TV also answers `SUCCESS` when asked for a
-  namespace it does not carry, so the app reads back `/app/current` and tries
-  the next candidate when nothing actually opened. Netflix and Disney+ each
-  have a single known payload and skip the check.
+  availability file uses. Worse, the TV answers `SUCCESS` when asked for a
+  namespace it does not carry: on a V655-H9, launching `2`/`4` returns success
+  and leaves `/app/current` reading `0`/`1`, the home screen. So the app reads
+  back what is actually on screen, polling for a few seconds because a cold app
+  takes time to appear, and moves to the next candidate if nothing opened. The
+  payload that worked is remembered for the rest of the session, so only the
+  first launch pays for the wrong guess. Netflix and Disney+ each have a single
+  known payload and skip the check entirely.
 - **A Roku will not report which input is showing**, so no input chip is
   highlighted on one. Switching still works: Roku changes input by key press
   rather than by setting a value.
