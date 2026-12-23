@@ -37,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.net.HttpURLConnection
@@ -77,26 +78,63 @@ val KEYS = mapOf(
     "POW_TOGGLE" to (11 to 2),
 )
 
-/**
- * A launchable SmartCast app.
- *
- * [payloads] is tried in order. Prime Video genuinely differs by chipset
- * (NAME_SPACE 2/APP_ID 4 on most sets, 3/3 on several MediaTek ones) and the
- * TV reports CHIPSET as a bare integer that does not map to the keys VIZIO's
- * own availability file uses. Trying the candidates is cheaper and more
- * portable than a lookup table nobody can complete.
- */
-data class AppDef(val label: String, val brand: Int, val payloads: List<Pair<Int, String>>)
+/** An app to launch, named the same way whichever brand of TV is listening. */
+data class AppDef(val label: String, val brand: Int)
 
-/** Source: VIZIO's app_availability_prod.json and the Vizio_SmartCast_API reference. */
 val APPS = listOf(
-    AppDef("Netflix", 0xFFE50914.toInt(), listOf(3 to "1")),
-    AppDef("Prime Video", 0xFF00A8E1.toInt(), listOf(2 to "4", 3 to "3")),
-    AppDef("Disney+", 0xFF0063E5.toInt(), listOf(2 to "75")),
+    AppDef("Netflix", 0xFFE50914.toInt()),
+    AppDef("Prime Video", 0xFF00A8E1.toInt()),
+    AppDef("Disney+", 0xFF0063E5.toInt()),
 )
 
-/** A SmartCast device answering on the control port. */
-data class Found(val ip: String, val model: String)
+/**
+ * NAME_SPACE and APP_ID candidates, tried in order.
+ *
+ * Source: VIZIO's app_availability_prod.json. Prime Video genuinely differs by
+ * chipset (2/4 on most sets, 3/3 on several MediaTek ones) and the TV reports
+ * CHIPSET as a bare integer matching none of the keys that file uses, so the
+ * candidates get tried rather than looked up.
+ */
+val VIZIO_APPS = mapOf(
+    "Netflix" to listOf(3 to "1"),
+    "Prime Video" to listOf(2 to "4", 3 to "3"),
+    "Disney+" to listOf(2 to "75"),
+)
+
+/** Roku channel ids. The same on every Roku. */
+val ROKU_APPS = mapOf("Netflix" to "12", "Prime Video" to "13", "Disney+" to "291")
+
+/** Roku ECP key names for the keys this remote has. */
+val ROKU_KEYS = mapOf(
+    "OK" to "Select", "UP" to "Up", "DOWN" to "Down", "LEFT" to "Left", "RIGHT" to "Right",
+    "BACK" to "Back", "HOME" to "Home", "SMARTCAST" to "Home", "EXIT" to "Home",
+    "MENU" to "Info", "INFO" to "Info",
+    "VOL_UP" to "VolumeUp", "VOL_DOWN" to "VolumeDown", "MUTE_TOGGLE" to "VolumeMute",
+    "CH_UP" to "ChannelUp", "CH_DOWN" to "ChannelDown",
+    "PLAY" to "Play", "PAUSE" to "Play", "SEEK_FWD" to "Fwd", "SEEK_BACK" to "Rev",
+    "POW_TOGGLE" to "Power",
+)
+
+/** A Roku changes input by keypress, so its inputs are fixed rather than read. */
+val ROKU_INPUTS = listOf(
+    Input("InputTuner", "TV"), Input("InputHDMI1", "HDMI-1"),
+    Input("InputHDMI2", "HDMI-2"), Input("InputHDMI3", "HDMI-3"),
+    Input("InputHDMI4", "HDMI-4"), Input("InputAV1", "AV"),
+)
+
+/** A TV answering on a control port, and which dialect it speaks. */
+data class Found(val brand: String, val ip: String, val model: String)
+
+/** What the remote asks of a TV, whichever brand is on the other end. */
+interface Remote {
+    fun key(name: String)
+
+    /** The current input's label, and everything it could be switched to. */
+    fun inputs(): Pair<String, List<Input>>
+    fun setInput(id: String)
+    fun launch(app: AppDef)
+    fun name(): String
+}
 
 /**
  * Finds SmartCast devices by probing the local /24 on the control port.
@@ -107,7 +145,8 @@ data class Found(val ip: String, val model: String)
  * need a real discovery protocol.
  */
 object Discovery {
-    const val PORT = 7345
+    /** Roku's ECP port and VIZIO's SmartCast port. */
+    val PORTS = mapOf(8060 to "roku", 7345 to "vizio")
 
     /** The phone's own IPv4 on a real network, or null if it has none. */
     fun localIp(): String? = NetworkInterface.getNetworkInterfaces().toList()
@@ -125,18 +164,19 @@ object Discovery {
         for (i in 1..254) {
             val ip = "$prefix.$i"
             pool.execute {
-                try {
-                    Socket().use { sock ->
-                        sock.connect(InetSocketAddress(ip, PORT), timeoutMs)
+                for ((port, brand) in PORTS) {
+                    try {
+                        Socket().use { it.connect(InetSocketAddress(ip, port), timeoutMs) }
+                    } catch (_: Exception) {
+                        continue        // nothing listening there
                     }
-                    // Port alone proves nothing; only a real device info reply does.
-                    val info = Tv(ip, null)
-                        .call("/state/device/deviceinfo", null, "GET")
-                        .getJSONArray("ITEMS").getJSONObject(0)
-                        .getJSONObject("VALUE")
-                    hits += Found(ip, info.optString("MODEL_NAME", "VIZIO"))
-                } catch (_: Exception) {
-                    // not a TV, or nothing there at all
+                    try {
+                        // An open port proves nothing; only a real reply does.
+                        hits += identify(brand, ip)
+                        break
+                    } catch (_: Exception) {
+                        // something else of ours happens to use that port
+                    }
                 }
             }
         }
@@ -144,12 +184,27 @@ object Discovery {
         pool.awaitTermination(25, TimeUnit.SECONDS)
         return hits.sortedBy { it.ip }
     }
+
+    /** Ask one typed-in address which dialect it speaks. */
+    fun probe(ip: String): Found =
+        runCatching { identify("roku", ip) }.getOrElse { identify("vizio", ip) }
+
+    /** Ask one address what it is, in the dialect its port implies. */
+    fun identify(brand: String, ip: String): Found = when (brand) {
+        "roku" -> Found(brand, ip, RokuTv(ip).name())
+        else -> Found(
+            brand, ip,
+            VizioTv(ip, null).call("/state/device/deviceinfo", null, "GET")
+                .getJSONArray("ITEMS").getJSONObject(0).getJSONObject("VALUE")
+                .optString("MODEL_NAME", "VIZIO")
+        )
+    }
 }
 
 /** The TV reads back a user label ("HDMI-1") but only accepts [cname] ("hdmi1") when set. */
 data class Input(val cname: String, val label: String)
 
-class Tv(private val ip: String, private val token: String?) {
+class VizioTv(private val ip: String, private val token: String?) : Remote {
 
     fun call(path: String, body: String?, method: String): JSONObject {
         val c = URL("https://$ip:7345$path").openConnection() as HttpsURLConnection
@@ -184,7 +239,7 @@ class Tv(private val ip: String, private val token: String?) {
         }
     }
 
-    fun key(name: String) {
+    override fun key(name: String) {
         val (cs, cd) = KEYS.getValue(name)
         val b = """{"KEYLIST":[{"CODESET":$cs,"CODE":$cd,"ACTION":"KEYPRESS"}]}"""
         val r = call("/key_command/", b, "PUT")
@@ -197,7 +252,7 @@ class Tv(private val ip: String, private val token: String?) {
         return it.getString("VALUE") to it.getLong("HASHVAL")
     }
 
-    fun inputs(): Pair<String, List<Input>> {
+    override fun inputs(): Pair<String, List<Input>> {
         val cur = currentInput().first
         val arr = call("/menu_native/dynamic/tv_settings/devices/name_input", null, "GET")
             .getJSONArray("ITEMS")
@@ -211,21 +266,38 @@ class Tv(private val ip: String, private val token: String?) {
         return cur to list
     }
 
-    fun launch(app: AppDef) {
+    override fun launch(app: AppDef) {
+        val tries = VIZIO_APPS[app.label]
+            ?: throw IllegalStateException("No VIZIO id for ${app.label}")
         var last = "no response"
-        for ((ns, id) in app.payloads) {
+        for ((ns, id) in tries) {
             val r = call(
                 "/app/launch",
                 """{"VALUE":{"MESSAGE":null,"NAME_SPACE":$ns,"APP_ID":"$id"}}""", "PUT"
             )
             val res = r.optJSONObject("STATUS")?.optString("RESULT") ?: ""
-            if (res.equals("SUCCESS", true)) return
-            last = res.ifEmpty { "no status" }
+            if (!res.equals("SUCCESS", true)) {
+                last = res.ifEmpty { "no status" }
+                continue
+            }
+            // The TV answers SUCCESS for a namespace it does not actually carry,
+            // so ask what is running rather than believe it. Without this the
+            // first candidate always wins and the rest are never reached.
+            if (tries.size == 1) return
+            Thread.sleep(1500)
+            if (running()?.equals(ns to id) != false) return
+            last = "the TV said yes but did not open it"
         }
         throw IllegalStateException("${app.label}: $last")
     }
 
-    fun setInput(cname: String) {
+    /** What is on screen now, or null if this TV will not say. */
+    private fun running(): Pair<Int, String>? = runCatching {
+        val v = call("/app/current", null, "GET").getJSONObject("ITEM").getJSONObject("VALUE")
+        v.getInt("NAME_SPACE") to v.getString("APP_ID")
+    }.getOrNull()
+
+    override fun setInput(cname: String) {
         val (_, hash) = currentInput()
         val r = call(
             "/menu_native/dynamic/tv_settings/devices/current_input",
@@ -236,7 +308,7 @@ class Tv(private val ip: String, private val token: String?) {
     }
 
     /** The TV's own friendly name, e.g. "Living Room". */
-    fun name(): String = call("/state/device/deviceinfo", null, "GET")
+    override fun name(): String = call("/state/device/deviceinfo", null, "GET")
         .getJSONArray("ITEMS").getJSONObject(0).getJSONObject("VALUE")
         .optString("CAST_NAME").ifEmpty { "Remote" }
 
@@ -250,6 +322,90 @@ class Tv(private val ip: String, private val token: String?) {
         """{"DEVICE_ID":"$deviceId","CHALLENGE_TYPE":1,"RESPONSE_VALUE":"$pin","PAIRING_REQ_TOKEN":$reqToken}""",
         "PUT"
     ).getJSONObject("ITEM").getString("AUTH_TOKEN")
+}
+
+/**
+ * A Roku TV over ECP: plain HTTP on port 8060, no pairing and no auth.
+ *
+ * Some sets ship with "Control by mobile apps" set to Limited, which answers
+ * key presses with 403 while still answering device-info. Nothing here can work
+ * around that, so it names the setting to change instead.
+ */
+class RokuTv(private val ip: String) : Remote {
+
+    private fun http(path: String, method: String): String {
+        val c = (URL("http://$ip:8060$path").openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 4000
+            readTimeout = 6000
+            if (method == "POST") {
+                doOutput = true
+                setFixedLengthStreamingMode(0)
+            }
+        }
+        return try {
+            if (method == "POST") c.outputStream.use { }
+            when (val code = c.responseCode) {
+                403 -> throw IllegalStateException(
+                    "This Roku only allows limited control. On the TV: Settings, " +
+                        "System, Advanced system settings, Control by mobile apps, " +
+                        "Network access, Default."
+                )
+                in 200..299 -> c.inputStream.bufferedReader().use(BufferedReader::readText)
+                else -> throw IllegalStateException("The Roku answered $code")
+            }
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    // ponytail: one tag out of a short, flat reply. A pull parser would be more
+    // code for no gain; switch if Roku ever nests these.
+    private fun tag(xml: String, name: String) =
+        Regex("<$name[^>]*>(.*?)</$name>").find(xml)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotEmpty() }
+
+    override fun key(name: String) {
+        val k = ROKU_KEYS[name] ?: throw IllegalStateException("A Roku has no $name key")
+        http("/keypress/$k", "POST")
+    }
+
+    /** A Roku will not say which input is showing, so none is marked current. */
+    override fun inputs() = "" to ROKU_INPUTS
+
+    override fun setInput(id: String) {
+        http("/keypress/$id", "POST")
+    }
+
+    override fun launch(app: AppDef) {
+        val id = ROKU_APPS[app.label]
+            ?: throw IllegalStateException("No Roku id for ${app.label}")
+        http("/launch/$id", "POST")
+    }
+
+    override fun name(): String {
+        val xml = http("/query/device-info", "GET")
+        return tag(xml, "user-device-name") ?: tag(xml, "friendly-device-name") ?: "Roku"
+    }
+}
+
+/** A TV this phone knows how to reach. */
+data class Saved(
+    val brand: String, val ip: String, val label: String, val token: String?
+) {
+    fun remote(): Remote = if (brand == "roku") RokuTv(ip) else VizioTv(ip, token)
+
+    fun json(): JSONObject = JSONObject()
+        .put("brand", brand).put("ip", ip).put("label", label).put("token", token)
+
+    companion object {
+        fun of(o: JSONObject) = Saved(
+            o.optString("brand", "vizio"),
+            o.getString("ip"),
+            o.optString("label", "TV"),
+            o.optString("token").takeIf { it.isNotEmpty() }
+        )
+    }
 }
 
 /**
@@ -537,9 +693,32 @@ class MainActivity : Activity() {
     private lateinit var statusDot: View
     private lateinit var note: TextView
     private lateinit var inputRow: LinearLayout
-    private var tv: Tv? = null
+    private var remote: Remote? = null
+    private var current: Saved? = null
 
     private fun prefs() = getSharedPreferences("viz", Context.MODE_PRIVATE)
+
+    /** Every TV this phone has been set up with. */
+    private fun saved(): List<Saved> {
+        val raw = prefs().getString("tvs", null)
+            // Carry forward the single TV that versions before 1.5 stored flat.
+            ?: return listOfNotNull(
+                prefs().getString("ip", null)?.let {
+                    Saved("vizio", it, "TV", prefs().getString("token", null))
+                }
+            )
+        val arr = JSONArray(raw)
+        return (0 until arr.length()).map { Saved.of(arr.getJSONObject(it)) }
+    }
+
+    private fun store(list: List<Saved>, currentIp: String?) {
+        val arr = JSONArray().apply { list.forEach { put(it.json()) } }
+        prefs().edit()
+            .putString("tvs", arr.toString())
+            .putString("current", currentIp)
+            .remove("ip").remove("token")   // the old flat pair, now folded in
+            .apply()
+    }
 
     /**
      * This install's identity to the TV, generated once and kept.
@@ -557,8 +736,8 @@ class MainActivity : Activity() {
     ).toInt()
 
     /** Runs [work] off the main thread; reports failures instead of swallowing them. */
-    private fun bg(work: (Tv) -> Unit) {
-        val t = tv ?: return toast("Not set up yet")
+    private fun bg(work: (Remote) -> Unit) {
+        val t = remote ?: return toast("Not set up yet")
         io.execute {
             try {
                 work(t)
@@ -709,6 +888,7 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
             setTextColor(Ink.TEXT)
             letterSpacing = -0.01f
+            setOnClickListener { pickerDialog() }
             setOnLongClickListener { setupDialog(); true }
         }
         statusDot = View(this).apply { background = dot(Ink.MUTED) }
@@ -814,15 +994,46 @@ class MainActivity : Activity() {
     private fun LinearLayout.children() = (0 until childCount).map { getChildAt(it) }
 
     private fun load() {
-        val ip = prefs().getString("ip", null)
-        val token = prefs().getString("token", null)
-        if (ip == null || token == null) {
+        val list = saved()
+        if (list.isEmpty()) {
+            title.text = "Remote"
             say("Find my TV", Ink.TEXT, action = true)
             statusDot.background = dot(Ink.MUTED)
             return
         }
-        tv = Tv(ip, token)
+        val pick = prefs().getString("current", null)
+        val tv = list.firstOrNull { it.ip == pick } ?: list[0]
+        current = tv
+        remote = tv.remote()
+        title.text = tv.label
         refreshInputs()
+    }
+
+    /** Switch between the TVs already set up, or add another. */
+    private fun pickerDialog() {
+        val list = saved()
+        if (list.isEmpty()) return setupDialog()
+        val labels = (list.map { it.label } + "Add another TV").toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Which TV?")
+            .setItems(labels) { _, i ->
+                if (i == list.size) return@setItems setupDialog()
+                prefs().edit().putString("current", list[i].ip).apply()
+                load()
+            }
+            .setNeutralButton("Forget this one") { _, _ -> forgetCurrent() }
+            .show()
+    }
+
+    private fun forgetCurrent() {
+        val gone = current ?: return
+        val left = saved().filterNot { it.ip == gone.ip }
+        store(left, left.firstOrNull()?.ip)
+        remote = null
+        current = null
+        inputRow.removeAllViews()
+        toast("Forgot ${gone.label}")
+        load()
     }
 
     private fun refreshInputs(): Unit = bg { t ->
@@ -830,6 +1041,13 @@ class MainActivity : Activity() {
         val (cur, names) = t.inputs()
         ui.post {
             title.text = name
+            // The picker should read "Living Room", not the model number we
+            // only knew at setup time.
+            current?.takeIf { it.label != name }?.let { c ->
+                val renamed = c.copy(label = name)
+                store(saved().map { if (it.ip == c.ip) renamed else it }, c.ip)
+                current = renamed
+            }
             statusDot.background = dot(Ink.LIVE)
             say("", Ink.MUTED, action = false)
             inputRow.removeAllViews()
@@ -849,15 +1067,14 @@ class MainActivity : Activity() {
 
     private fun setupDialog() {
         val ipBox = EditText(this).apply {
-            hint = "Searching for your TV..."
+            hint = "Searching your Wi-Fi..."
             inputType = InputType.TYPE_CLASS_TEXT
-            setText(prefs().getString("ip", ""))
         }
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Pair with TV")
-            .setMessage("Both the TV and this phone must be on the same Wi-Fi. The TV will show a 4-digit PIN.")
+            .setTitle("Add a TV")
+            .setMessage("The TV and this phone must be on the same Wi-Fi.")
             .setView(ipBox)
-            .setPositiveButton("Start", null)   // set below, so it can validate first
+            .setPositiveButton("Add", null)   // set below, so it can validate first
             .setNegativeButton("Cancel", null)
             .create()
         dlg.show()
@@ -865,16 +1082,25 @@ class MainActivity : Activity() {
         // Always scan: a saved address goes stale the moment DHCP moves the TV,
         // so re-offering the address we actually found beats trusting the old one.
         io.execute {
-            val found = Discovery.scan()
+            val known = saved().map { it.ip }
+            val found = Discovery.scan().filterNot { it.ip in known }
             Log.i("VizRemote", "discovery found $found")
             ui.post {
                 if (!dlg.isShowing) return@post
-                if (found.isEmpty()) {
-                    ipBox.hint = "No TV found - type its IP"
-                    if (ipBox.text.isEmpty()) dlg.setMessage("No TV found. Check Wi-Fi, or type the IP.")
-                } else {
-                    ipBox.setText(found[0].ip)
-                    dlg.setMessage("Found ${found[0].model} at ${found[0].ip}. The TV will show a 4-digit PIN.")
+                when {
+                    found.isEmpty() -> {
+                        ipBox.hint = "No TV found - type its IP"
+                        if (ipBox.text.isEmpty())
+                            dlg.setMessage("No new TV found. Check Wi-Fi, or type the IP.")
+                    }
+                    found.size == 1 -> {
+                        ipBox.setText(found[0].ip)
+                        dlg.setMessage("Found ${found[0].model} at ${found[0].ip}.")
+                    }
+                    else -> {
+                        dlg.dismiss()
+                        chooseFound(found)
+                    }
                 }
             }
         }
@@ -888,17 +1114,47 @@ class MainActivity : Activity() {
             dlg.dismiss()
             io.execute {
                 try {
-                    val req = Tv(ip, null).pairStart(deviceId(), Build.MODEL ?: "Android")
-                    ui.post { pinDialog(ip, req) }
+                    addTv(Discovery.probe(ip))
                 } catch (e: Exception) {
-                    Log.e("VizRemote", "pairStart failed", e)
-                    ui.post { fail("Can't reach $ip: ${e.message}") }
+                    Log.e("VizRemote", "probe failed", e)
+                    ui.post { fail("Nothing answered at $ip") }
                 }
             }
         }
     }
 
-    private fun pinDialog(ip: String, reqToken: Long) {
+    private fun chooseFound(found: List<Found>) {
+        AlertDialog.Builder(this)
+            .setTitle("Which TV?")
+            .setItems(found.map { "${it.model} (${it.ip})" }.toTypedArray()) { _, i ->
+                io.execute { addTv(found[i]) }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** A Roku needs only its address. A VIZIO needs a PIN off its screen. */
+    private fun addTv(f: Found) {
+        if (f.brand == "roku") {
+            keep(Saved("roku", f.ip, f.model, null))
+            ui.post { toast("Added ${f.model}"); load() }
+            return
+        }
+        try {
+            val req = VizioTv(f.ip, null).pairStart(deviceId(), Build.MODEL ?: "Android")
+            ui.post { pinDialog(f, req) }
+        } catch (e: Exception) {
+            Log.e("VizRemote", "pairStart failed", e)
+            ui.post { fail("Can't reach ${f.ip}: ${e.message}") }
+        }
+    }
+
+    /** Adds [tv], replacing any earlier entry at the same address, and selects it. */
+    private fun keep(tv: Saved) {
+        store(saved().filterNot { it.ip == tv.ip } + tv, tv.ip)
+    }
+
+    private fun pinDialog(f: Found, reqToken: Long) {
         val pinBox = EditText(this).apply {
             hint = "PIN on screen"
             inputType = InputType.TYPE_CLASS_NUMBER
@@ -910,8 +1166,8 @@ class MainActivity : Activity() {
                 val pin = pinBox.text.toString().trim()
                 io.execute {
                     try {
-                        val auth = Tv(ip, null).pairFinish(pin, reqToken, deviceId())
-                        prefs().edit().putString("ip", ip).putString("token", auth).apply()
+                        val auth = VizioTv(f.ip, null).pairFinish(pin, reqToken, deviceId())
+                        keep(Saved("vizio", f.ip, f.model, auth))
                         ui.post { toast("Paired"); load() }
                     } catch (e: Exception) {
                         Log.e("VizRemote", "pairFinish failed", e)

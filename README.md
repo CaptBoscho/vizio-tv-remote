@@ -1,8 +1,10 @@
 # VizRemote
 
-An Android remote control for VIZIO SmartCast TVs. No ads, no account, no
-subscription, no tracking, no analytics. It talks to your TV over your own
+An Android remote control for VIZIO SmartCast and Roku TVs. No ads, no account,
+no subscription, no tracking, no analytics. It talks to your TV over your own
 Wi-Fi and to nothing else.
+
+Set up as many TVs as you like and tap the name at the top to switch.
 
 Full remote: navigation ring, volume, channel, closed captions, playback,
 power, input switching, and one-tap launching of Netflix, Prime Video and
@@ -26,8 +28,8 @@ good local HTTP API. This is a thin, honest client for it.
 
 ## Requirements
 
-- A VIZIO SmartCast TV (2016 or later). Older VIZIO sets are infrared-only and
-  cannot be controlled over the network at all.
+- A VIZIO SmartCast TV (2016 or later), or any Roku TV or Roku player. Older
+  VIZIO sets are infrared-only and cannot be controlled over the network at all.
 - Android 8.0 (API 26) or newer.
 - Phone and TV on the same Wi-Fi network.
 
@@ -39,13 +41,27 @@ expected for any app that does not come from the Play Store.
 
 ## Setup
 
-1. Open the app and **long-press the "TV Remote" title**.
-2. It scans your network and fills in the TV it finds. If it finds nothing,
-   type the TV's IP (Menu → Network → Network Test on the TV).
-3. Tap **Start**. A 4-digit PIN appears on the TV.
-4. Type the PIN and tap **Pair**.
+1. Open the app and tap **Find my TV**, or tap the name at the top and choose
+   **Add another TV**.
+2. It scans your network and offers what it finds. If it finds nothing, type
+   the TV's IP (on a VIZIO: Menu → Network → Network Test).
+3. On a **VIZIO**, a 4-digit PIN appears on the TV; type it and tap **Pair**.
+   On a **Roku** there is no pairing step, so it is added straight away.
 
-The pairing token is saved on the device. You only do this once.
+Settings are saved on the device. You only do this once per TV.
+
+## Several TVs
+
+Tap the name at the top to switch between TVs, add another, or forget the one
+you are on. Each TV keeps its own pairing, so a VIZIO in one room and a Roku in
+another live side by side.
+
+### If your Roku ignores every button
+
+Roku ships some sets with mobile control restricted, and they refuse key
+presses with HTTP 403 while still answering their own name. The app says so
+when it happens. On the TV go to **Settings → System → Advanced system
+settings → Control by mobile apps → Network access** and set it to **Default**.
 
 **Several phones can stay paired at the same time.** The TV keeps one token per
 device identity, so each install generates its own on first run. Before v1.3.0
@@ -69,6 +85,8 @@ instead.
 
 ## How it works
 
+### VIZIO
+
 SmartCast TVs run an HTTPS API on port 7345. Pairing exchanges a PIN for a
 long-lived token, sent afterwards in an `AUTH` header.
 
@@ -85,9 +103,17 @@ you hit it: the TV **reports** inputs by their display label (`HDMI-1`,
 (`hdmi1`, `cast`). Sending back the exact string the TV just gave you returns
 `FAILURE`. The app shows the label and sends the CNAME.
 
+### Roku
+
+Roku's [ECP](https://developer.roku.com/docs/developer-program/dev-tools/external-control-api.md)
+is plain HTTP on port 8060 with no pairing and no auth: `POST /keypress/<key>`,
+`POST /launch/<channel-id>`, `GET /query/device-info`. Inputs are keys
+(`InputHDMI1`), not values, so the input list is fixed rather than read back.
+
 ## Limits and design notes
 
-- **Discovery scans the local /24** on port 7345 rather than using SSDP.
+- **Discovery scans the local /24** on ports 8060 and 7345 rather than using
+  SSDP.
   Multicast is dropped by plenty of home routers and by Android power saving,
   so the blunt approach is the one that actually works. A home network wider
   than a /24 will need the IP typed in.
@@ -100,11 +126,18 @@ you hit it: the TV **reports** inputs by their display label (`HDMI-1`,
   other phones.
 - Anyone on your Wi-Fi can pair with the TV. That is the TV's design, not this
   app's; a physical remote has the same property within line of sight.
-- **Prime Video is launched by trying two payloads.** Its `NAME_SPACE`/`APP_ID`
-  pair differs across chipsets, and the TV reports `CHIPSET` as a bare integer
-  that does not map onto the keys VIZIO's own availability file uses. The app
-  tries the common payload, then the MediaTek one. Netflix and Disney+ each
-  have a single known payload.
+- **Prime Video is launched by trying two payloads, and checking.** Its
+  `NAME_SPACE`/`APP_ID` pair differs across chipsets, and the TV reports
+  `CHIPSET` as a bare integer that does not map onto the keys VIZIO's own
+  availability file uses. The TV also answers `SUCCESS` when asked for a
+  namespace it does not carry, so the app reads back `/app/current` and tries
+  the next candidate when nothing actually opened. Netflix and Disney+ each
+  have a single known payload and skip the check.
+- **A Roku will not report which input is showing**, so no input chip is
+  highlighted on one. Switching still works: Roku changes input by key press
+  rather than by setting a value.
+- **Cleartext HTTP is enabled** because Roku's ECP offers no TLS at all. VIZIO
+  traffic still goes over HTTPS.
 - No volume readout yet.
 - **The navigation ring is one accessibility node, not five.** TalkBack
   announces it as a pad rather than offering Up/Down/Left/Right separately.

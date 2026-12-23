@@ -2,8 +2,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!--
+      Roku's ECP is plain HTTP on port 8060 with no TLS offered at all, so
+      cleartext has to be allowed for a Roku to be reachable. Everything this
+      app talks to is a TV on the local network; nothing leaves it.
+    -->
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="TV Remote"
         android:icon="@mipmap/ic_launcher"
