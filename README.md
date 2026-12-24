@@ -181,9 +181,17 @@ is not, least of all from another room.
   so the Search and Keyboard buttons are hidden on a VIZIO rather than failing
   when pressed.
 
-- **Drag-to-scroll drops presses rather than queueing them.** Repeats are
-  capped at one per 110 ms; a TV cannot keep up with a fast thumb, and queued
-  presses would outlive the gesture and overshoot what you aimed at.
+- **The ring sends its key on release, not on touch.** Firing on touch read
+  as quicker, but a press that turned out to be the start of a drag had
+  already moved the TV the wrong way. The sector still lights the instant you
+  touch it, which is what the eye reads as response. Repeats during a drag are
+  gated by travel, with a 40 ms floor as a valve against pathological input.
+
+- **A dead pooled connection is retried once.** Both TVs keep HTTP connections
+  alive and Android pools them, so a socket the TV dropped while idle surfaces
+  as an EOF on the *next* command. Only `EOFException` is retried: the response
+  never started, so the TV cannot have acted on the request. A refused or
+  timed-out connection is a different problem and still reaches the user.
 
 - **The navigation ring is one accessibility node, not five.** TalkBack
   announces it as a pad rather than offering Up/Down/Left/Right separately.

@@ -75,6 +75,22 @@ private val TRUST_ALL = SSLContext.getInstance("TLS").apply {
     }), java.security.SecureRandom())
 }
 
+/**
+ * Runs [call], once more if the connection turned out to be dead.
+ *
+ * Both TVs keep HTTP connections alive and Android pools them, so a socket the
+ * TV dropped while idle surfaces as an EOF on the *next* command rather than on
+ * the one that went quiet. Only EOFException is caught: it means the response
+ * was never started, so the TV cannot have acted on the request and sending it
+ * again repeats nothing. A refused or timed-out connection is a different
+ * problem and still reaches the user.
+ */
+private fun <T> retryStale(call: () -> T): T = try {
+    call()
+} catch (e: java.io.EOFException) {
+    call()
+}
+
 /** CODESET to CODE, lifted from pyvizio's const.py. */
 val KEYS = mapOf(
     "SEEK_FWD" to (2 to 0), "SEEK_BACK" to (2 to 1), "PAUSE" to (2 to 2), "PLAY" to (2 to 3),
@@ -251,7 +267,10 @@ data class Input(val cname: String, val label: String)
 
 class VizioTv(private val ip: String, private val token: String?) : Remote {
 
-    fun call(path: String, body: String?, method: String): JSONObject {
+    fun call(path: String, body: String?, method: String): JSONObject =
+        retryStale { callOnce(path, body, method) }
+
+    private fun callOnce(path: String, body: String?, method: String): JSONObject {
         val c = URL("https://$ip:7345$path").openConnection() as HttpsURLConnection
         c.sslSocketFactory = TRUST_ALL.socketFactory
         c.setHostnameVerifier { _, _ -> true }
@@ -400,7 +419,10 @@ class VizioTv(private val ip: String, private val token: String?) : Remote {
  */
 class RokuTv(private val ip: String) : Remote {
 
-    private fun http(path: String, method: String): String {
+    private fun http(path: String, method: String): String =
+        retryStale { httpOnce(path, method) }
+
+    private fun httpOnce(path: String, method: String): String {
         val c = (URL("http://$ip:8060$path").openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 4000
@@ -670,9 +692,10 @@ class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
                 anim?.cancel()
                 invalidate()
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                // OK alone waits for release: a drag starting in the centre is a
-                // scroll, and firing on touch would select whatever sat under it.
-                if (key != "OK") onKey(key)
+                // Nothing is sent yet. The sector lights at once, which is what
+                // the eye reads as response, but a press that turned out to be
+                // the start of a drag would already have moved the TV the wrong
+                // way. Every other control in this app fires on release too.
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
@@ -691,8 +714,10 @@ class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
                 // A TV cannot keep up with a fast thumb, and queued presses would
                 // outlive the gesture and overshoot what you aimed at. Dropping
                 // them beats arriving late.
+                // Only a valve against pathological input: travel is the real
+                // limiter, since the ring is only so wide.
                 val now = SystemClock.uptimeMillis()
-                if (now - lastRepeat < 110) return true
+                if (now - lastRepeat < 40) return true
                 lastRepeat = now
                 dragged = true
                 lit = key
@@ -710,8 +735,13 @@ class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
                     addUpdateListener { glow = it.animatedValue as Float; invalidate() }
                     start()
                 }
-                if (downKey == "OK" && !dragged) onKey("OK")
-                if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
+                // A drag has already sent its presses; a tap sends one now.
+                // A cancel (the parent took the gesture) sends nothing.
+                if (e.actionMasked == MotionEvent.ACTION_UP) {
+                    if (!dragged) downKey?.let { onKey(it) }
+                    performClick()
+                }
+                downKey = null
                 return true
             }
         }
@@ -830,6 +860,8 @@ class MainActivity : Activity() {
     private lateinit var inputRow: LinearLayout
     private lateinit var rokuRow: LinearLayout
     private var speech: SpeechRecognizer? = null
+    private var listening = false
+    private var cancelling = false
     private var remote: Remote? = null
     private var current: Saved? = null
 
@@ -1013,18 +1045,49 @@ class MainActivity : Activity() {
                     "your voice to the cloud.", Ink.MUTED
             )
         }
-        speech?.destroy()
-        val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-        speech = r
-        r.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(p: Bundle?) = say("Listening...", Ink.LIVE)
-            override fun onEndOfSpeech() = say("...", Ink.MUTED)
-            override fun onResults(b: Bundle) {
-                val said = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                if (said.isNullOrBlank()) say("Didn't hear anything", Ink.MUTED) else obey(said)
+        // Tapping again while it is listening stops it, which is what the
+        // button looks like it should do.
+        if (listening) {
+            listening = false
+            // cancel() reports itself as ERROR_CLIENT a moment later, which
+            // would overwrite this with a failure the user caused on purpose.
+            cancelling = true
+            speech?.cancel()
+            return say("Stopped listening", Ink.MUTED)
+        }
+        // Built once and kept. Destroying a recognizer starts an asynchronous
+        // unbind of the system service, and a session started before that lands
+        // is refused with ERROR_SERVER_DISCONNECTED, so every tap after the
+        // first used to fail.
+        val r = speech ?: SpeechRecognizer.createOnDeviceSpeechRecognizer(this).also {
+            speech = it
+            it.setRecognitionListener(listener())
+        }
+        listening = true
+        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        })
+    }
+
+    private fun listener() = object : RecognitionListener {
+        override fun onReadyForSpeech(p: Bundle?) = say("Listening...", Ink.LIVE)
+        override fun onEndOfSpeech() = say("...", Ink.MUTED)
+        override fun onResults(b: Bundle) {
+            listening = false
+            val said = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+            if (said.isNullOrBlank()) say("Didn't hear anything", Ink.MUTED) else obey(said)
+        }
+        override fun onError(code: Int) {
+            listening = false
+            if (cancelling) {
+                cancelling = false
+                return
             }
-            override fun onError(code: Int) = say(
+            say(
                 when (code) {
                     SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that"
                     SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't hear anything"
@@ -1034,23 +1097,19 @@ class MainActivity : Activity() {
                             "Settings, System, Languages, Speech recognition."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         "Voice needs microphone permission."
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                    SpeechRecognizer.ERROR_SERVER_DISCONNECTED ->
+                        "The phone's voice service dropped. Tap the microphone again."
                     else -> "Voice failed ($code)"
                 },
                 Ink.MUTED
             )
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(v: Float) {}
-            override fun onBufferReceived(b: ByteArray?) {}
-            override fun onPartialResults(b: Bundle?) {}
-            override fun onEvent(a: Int, b: Bundle?) {}
-        })
-        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-        })
+        }
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(v: Float) {}
+        override fun onBufferReceived(b: ByteArray?) {}
+        override fun onPartialResults(b: Bundle?) {}
+        override fun onEvent(a: Int, b: Bundle?) {}
     }
 
     override fun onRequestPermissionsResult(
