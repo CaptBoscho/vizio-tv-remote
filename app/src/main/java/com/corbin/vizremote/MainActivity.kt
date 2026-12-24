@@ -1,5 +1,6 @@
 package com.corbin.vizremote
 
+import android.Manifest
 import android.app.Activity
 import android.animation.ValueAnimator
 import android.graphics.Canvas
@@ -10,11 +11,14 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.MotionEvent
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
 import android.app.AlertDialog
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -22,6 +26,10 @@ import android.os.Bundle
 import android.util.Log
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
@@ -47,6 +55,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URL
+import java.net.URLEncoder
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -114,6 +123,7 @@ val ROKU_KEYS = mapOf(
     "CH_UP" to "ChannelUp", "CH_DOWN" to "ChannelDown",
     "PLAY" to "Play", "PAUSE" to "Play", "SEEK_FWD" to "Fwd", "SEEK_BACK" to "Rev",
     "POW_TOGGLE" to "Power",
+    "SEARCH" to "Search", "ENTER" to "Enter", "BACKSPACE" to "Backspace",
 )
 
 /** A Roku changes input by keypress, so its inputs are fixed rather than read. */
@@ -124,6 +134,29 @@ val ROKU_INPUTS = listOf(
 )
 
 /** A TV answering on a control port, and which dialect it speaks. */
+/**
+ * Spoken phrases to key names.
+ *
+ * Insertion order is load-bearing: the first phrase contained in what was heard
+ * wins, so "volume up" has to sit above "up" or it would never be reached.
+ */
+val VOICE = linkedMapOf(
+    "volume up" to "VOL_UP", "volume down" to "VOL_DOWN",
+    "turn it up" to "VOL_UP", "turn it down" to "VOL_DOWN",
+    "louder" to "VOL_UP", "quieter" to "VOL_DOWN", "softer" to "VOL_DOWN",
+    "mute" to "MUTE_TOGGLE",
+    "pause" to "PAUSE", "stop" to "PAUSE",
+    "resume" to "PLAY", "play" to "PLAY",
+    "fast forward" to "SEEK_FWD", "forward" to "SEEK_FWD",
+    "rewind" to "SEEK_BACK", "skip back" to "SEEK_BACK",
+    "home" to "HOME", "back" to "BACK", "exit" to "EXIT",
+    "menu" to "MENU", "info" to "INFO", "guide" to "INFO",
+    "captions" to "CC_TOGGLE", "subtitles" to "CC_TOGGLE",
+    "select" to "OK", "okay" to "OK",
+    "up" to "UP", "down" to "DOWN", "left" to "LEFT", "right" to "RIGHT",
+    "power" to "POW_TOGGLE", "turn off" to "POW_TOGGLE",
+)
+
 data class Found(val brand: String, val ip: String, val model: String)
 
 /** What the remote asks of a TV, whichever brand is on the other end. */
@@ -135,6 +168,17 @@ interface Remote {
     fun setInput(id: String)
     fun launch(app: AppDef)
     fun name(): String
+
+    /**
+     * Types literal text into whatever box is open on the TV.
+     *
+     * Only Roku's ECP carries this; VIZIO's API has no text entry at all, so
+     * the default is the honest answer rather than a silent no-op.
+     */
+    fun type(text: String): Unit = throw IllegalStateException("This TV cannot be typed on")
+
+    /** Opens the TV's own search for [term]. Roku only, same as [type]. */
+    fun search(term: String): Unit = throw IllegalStateException("This TV has no search")
 }
 
 /**
@@ -412,6 +456,27 @@ class RokuTv(private val ip: String) : Remote {
         val xml = http("/query/device-info", "GET")
         return tag(xml, "user-device-name") ?: tag(xml, "friendly-device-name") ?: "Roku"
     }
+
+    /**
+     * ponytail: one POST per character, which is what ECP offers. A ten-letter
+     * title is ten round trips on a LAN, so it lands faster than it reads; batch
+     * only if Roku ever ships a bulk endpoint.
+     */
+    override fun type(text: String) {
+        for (ch in text) http("/keypress/${lit(ch)}", "POST")
+    }
+
+    /** ECP wants the character after Lit_ percent-encoded as UTF-8. */
+    private fun lit(ch: Char): String =
+        if (ch.code < 128 && ch.isLetterOrDigit()) "Lit_" + ch
+        else "Lit_" + ch.toString().toByteArray(Charsets.UTF_8)
+            .joinToString("") { "%%%02X".format(it.toInt() and 0xFF) }
+
+    override fun search(term: String) {
+        // Deliberately no launch=true: showing results is helpful, starting
+        // playback by itself is not, least of all from another room.
+        http("/search/browse?keyword=" + URLEncoder.encode(term, "UTF-8"), "POST")
+    }
 }
 
 /** A TV this phone knows how to reach. */
@@ -477,6 +542,16 @@ class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
     private var lit: String? = null
     private var glow = 0f
     private var anim: ValueAnimator? = null
+
+    // Dragging the ring scrolls. A row fourteen tiles deep becomes one stroke of
+    // the thumb instead of fourteen taps, which is the whole reason to be holding
+    // a phone rather than a remote.
+    private val step = 26f * d
+    private var fromX = 0f
+    private var fromY = 0f
+    private var lastRepeat = 0L
+    private var dragged = false
+    private var downKey: String? = null
 
     // Sector centres start at 12 o'clock and run clockwise.
     private val sectors = listOf(
@@ -586,11 +661,45 @@ class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val key = hit(e.x, e.y) ?: return false
+                downKey = key
+                fromX = e.x
+                fromY = e.y
+                dragged = false
                 lit = key
                 glow = 1f
                 anim?.cancel()
                 invalidate()
                 performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                // OK alone waits for release: a drag starting in the centre is a
+                // scroll, and firing on touch would select whatever sat under it.
+                if (key != "OK") onKey(key)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = e.x - fromX
+                val dy = e.y - fromY
+                if (hypot(dx, dy) < step) return true
+                fromX = e.x
+                fromY = e.y
+                // The dominant axis wins, so a sloppy diagonal scrolls one way
+                // instead of alternating between two.
+                val key = if (abs(dx) > abs(dy)) {
+                    if (dx > 0) "RIGHT" else "LEFT"
+                } else {
+                    if (dy > 0) "DOWN" else "UP"
+                }
+                // A TV cannot keep up with a fast thumb, and queued presses would
+                // outlive the gesture and overshoot what you aimed at. Dropping
+                // them beats arriving late.
+                val now = SystemClock.uptimeMillis()
+                if (now - lastRepeat < 110) return true
+                lastRepeat = now
+                dragged = true
+                lit = key
+                glow = 1f
+                anim?.cancel()
+                invalidate()
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                 onKey(key)
                 return true
             }
@@ -601,6 +710,7 @@ class NavRing(ctx: Context, private val onKey: (String) -> Unit) : View(ctx) {
                     addUpdateListener { glow = it.animatedValue as Float; invalidate() }
                     start()
                 }
+                if (downKey == "OK" && !dragged) onKey("OK")
                 if (e.actionMasked == MotionEvent.ACTION_UP) performClick()
                 return true
             }
@@ -718,6 +828,8 @@ class MainActivity : Activity() {
     private lateinit var statusDot: View
     private lateinit var note: TextView
     private lateinit var inputRow: LinearLayout
+    private lateinit var rokuRow: LinearLayout
+    private var speech: SpeechRecognizer? = null
     private var remote: Remote? = null
     private var current: Saved? = null
 
@@ -840,6 +952,140 @@ class MainActivity : Activity() {
 
     private fun toast(m: String) = Toast.makeText(this, m, Toast.LENGTH_SHORT).show()
 
+    /**
+     * Turns what was heard into something the TV understands.
+     *
+     * Deliberately dumb matching rather than a grammar: across a room, people say
+     * "pause it" and "can you pause", and a substring covers both.
+     */
+    private fun obey(said: String) {
+        val s = said.lowercase().trim()
+        // "prime video" and "disney+" are not what anyone says out loud.
+        val app = APPS.firstOrNull { s.contains(it.label.lowercase().substringBefore(' ').trim('+')) }
+        val phrase = VOICE.keys.firstOrNull { s.contains(it) }
+        val opener = listOf("open ", "watch ", "launch ", "start ").any { s.startsWith(it) }
+
+        fun open(a: AppDef) {
+            say("Opening ${a.label}", Ink.LIVE)
+            bg { it.launch(a) }
+        }
+        when {
+            s.startsWith("search ") || s.startsWith("find ") -> {
+                val term = s.substringAfter(' ').trim()
+                say("Searching the TV for \"$term\"", Ink.LIVE)
+                bg { it.search(term) }
+            }
+            // "open netflix" before any command word, so the verb does not win.
+            opener && app != null -> open(app)
+            // A command beats a bare app name: "pause netflix" means pause, not
+            // start Netflix over again.
+            phrase != null -> {
+                say("\"$said\"", Ink.LIVE)
+                bg { it.key(VOICE.getValue(phrase)) }
+            }
+            app != null -> open(app)
+            else -> say("No command in \"$said\"", Ink.MUTED)
+        }
+    }
+
+    /**
+     * Listens for one command, on this phone only.
+     *
+     * The cloud recognizer would be easier and works on every device, but this
+     * app has never sent anything beyond the LAN and voice is not where that
+     * should change. Where on-device speech is missing, voice stays off.
+     */
+    private fun listen() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 7)
+            return
+        }
+        if (Build.VERSION.SDK_INT < 31) {
+            return say("Voice needs Android 12 or newer.", Ink.MUTED)
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            !SpeechRecognizer.isOnDeviceRecognitionAvailable(this)
+        ) {
+            return say(
+                "This phone has no offline speech, and this app will not send " +
+                    "your voice to the cloud.", Ink.MUTED
+            )
+        }
+        speech?.destroy()
+        val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        speech = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(p: Bundle?) = say("Listening...", Ink.LIVE)
+            override fun onEndOfSpeech() = say("...", Ink.MUTED)
+            override fun onResults(b: Bundle) {
+                val said = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                if (said.isNullOrBlank()) say("Didn't hear anything", Ink.MUTED) else obey(said)
+            }
+            override fun onError(code: Int) = say(
+                when (code) {
+                    SpeechRecognizer.ERROR_NO_MATCH -> "Didn't catch that"
+                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't hear anything"
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE,
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
+                        "This phone has not downloaded an offline voice model yet. " +
+                            "Settings, System, Languages, Speech recognition."
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                        "Voice needs microphone permission."
+                    else -> "Voice failed ($code)"
+                },
+                Ink.MUTED
+            )
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(v: Float) {}
+            override fun onBufferReceived(b: ByteArray?) {}
+            override fun onPartialResults(b: Bundle?) {}
+            override fun onEvent(a: Int, b: Bundle?) {}
+        })
+        r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        })
+    }
+
+    override fun onRequestPermissionsResult(
+        code: Int, perms: Array<out String>, granted: IntArray
+    ) {
+        super.onRequestPermissionsResult(code, perms, granted)
+        if (code == 7 && granted.firstOrNull() == PackageManager.PERMISSION_GRANTED) listen()
+    }
+
+    override fun onDestroy() {
+        speech?.destroy()
+        speech = null
+        super.onDestroy()
+    }
+
+    /** Types into whatever box is open on the TV: the one thing a d-pad is worst at. */
+    private fun keyboardDialog() {
+        val box = EditText(this).apply {
+            hint = "Type here, send to the TV"
+            inputType = InputType.TYPE_CLASS_TEXT
+            setPadding(dp(22), dp(16), dp(22), dp(16))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Type on the TV")
+            .setMessage("Open a search box on the TV first, then send.")
+            .setView(box)
+            .setPositiveButton("Send") { _, _ ->
+                val t = box.text.toString()
+                if (t.isNotEmpty()) bg { it.type(t) }
+            }
+            .setNeutralButton("Backspace") { _, _ -> bg { it.key("BACKSPACE") } }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun dot(color: Int) = GradientDrawable().apply {
         shape = GradientDrawable.OVAL
         setColor(color)
@@ -960,7 +1206,7 @@ class MainActivity : Activity() {
             // are what say it opens something.
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            maxWidth = resources.displayMetrics.widthPixels - dp(96)
+            maxWidth = resources.displayMetrics.widthPixels - dp(150)
             compoundDrawablePadding = dp(7)
             setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.ic_caret, 0)
             setPadding(dp(4), dp(6), dp(4), dp(6))
@@ -973,6 +1219,24 @@ class MainActivity : Activity() {
         }
         statusDot = View(this).apply { background = dot(Ink.MUTED) }
 
+        // The header, not the control cluster: voice is always available, and the
+        // four discs below are found by feel and should stay the shape they are.
+        val mic = ImageView(this).apply {
+            setImageResource(R.drawable.ic_mic)
+            scaleType = ImageView.ScaleType.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Ink.SLATE)
+                setStroke(dp(1), Ink.EDGE)
+            }
+            contentDescription = "Speak a command"
+            isClickable = true
+            setOnClickListener {
+                performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                listen()
+            }
+        }
+
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -980,6 +1244,9 @@ class MainActivity : Activity() {
             // rather than way out at the edge; the spacer holds the dot right.
             addView(title, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             addView(View(this@MainActivity), LinearLayout.LayoutParams(0, dp(1), 1f))
+            addView(mic, LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                rightMargin = dp(12)
+            })
             addView(statusDot, LinearLayout.LayoutParams(dp(9), dp(9)))
             setPadding(dp(4), dp(6), dp(4), dp(18))
         }
@@ -1006,6 +1273,13 @@ class MainActivity : Activity() {
         }
 
         inputRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // Hidden on a VIZIO, whose API offers neither of these.
+        rokuRow = row(
+            pill("Search") { bg { it.key("SEARCH") } },
+            pill("Keyboard") { keyboardDialog() },
+            gap = 8,
+        )
 
         fun gap(h: Int) = View(this).also {
             root.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, dp(h)))
@@ -1043,6 +1317,8 @@ class MainActivity : Activity() {
             key("❙❙", "PAUSE"), key("▶▶", "SEEK_FWD"),
             gap = 6,
         ))
+        gap(10)
+        root.addView(rokuRow)
         gap(22)
         root.addView(row(*APPS.map { a ->
             pill(a.label, brand = a.brand) { bg { it.launch(a) } }
@@ -1081,6 +1357,7 @@ class MainActivity : Activity() {
             title.text = "Remote"
             say("Find my TV", Ink.TEXT) { setupDialog() }
             statusDot.background = dot(Ink.MUTED)
+            rokuRow.visibility = View.GONE
             return
         }
         val pick = prefs().getString("current", null)
@@ -1088,6 +1365,7 @@ class MainActivity : Activity() {
         current = tv
         remote = tv.remote()
         title.text = tv.label
+        rokuRow.visibility = if (tv.brand == "roku") View.VISIBLE else View.GONE
         refreshInputs()
     }
 

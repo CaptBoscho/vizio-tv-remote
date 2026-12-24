@@ -10,6 +10,19 @@ Full remote: navigation ring, volume, channel, closed captions, playback,
 power, input switching, and one-tap launching of Netflix, Prime Video and
 Disney+.
 
+Three things a physical remote cannot do:
+
+- **Drag the ring to scroll.** A press still sends one key, but sliding your
+  thumb keeps sending them, so a row fourteen tiles deep is one stroke instead
+  of fourteen taps.
+- **Type on the TV** (Roku only). Tap **Keyboard**, type on the phone, send.
+  Entering a title in a TV search box with a d-pad is the worst interaction a
+  remote has.
+- **Say what you want.** Tap the microphone and speak: *turn it up*, *pause*,
+  *go home*, *open Netflix*, or *search bluey* on a Roku. Recognition is
+  **on-device only** -- the app refuses to run voice rather than send your
+  audio to anyone's cloud, so a phone with no offline model simply says so.
+
 The controls are shape-coded, the way a physical remote is. You find the
 volume rocker because it is tall and the OK button because it is a ring, which
 matters when the room is dark and you are not looking at your phone. Pressing
@@ -119,6 +132,12 @@ is plain HTTP on port 8060 with no pairing and no auth: `POST /keypress/<key>`,
 `POST /launch/<channel-id>`, `GET /query/device-info`. Inputs are keys
 (`InputHDMI1`), not values, so the input list is fixed rather than read back.
 
+Text entry is `POST /keypress/Lit_<char>`, one request per character, with the
+character percent-encoded as UTF-8 (`Lit_%20` for a space, `Lit_%C3%A9` for
+`e`-acute). Search is `POST /search/browse?keyword=<term>`, deliberately
+without `launch=true`: showing results is helpful, starting playback by itself
+is not, least of all from another room.
+
 ## Limits and design notes
 
 - **Discovery scans the local /24** on ports 8060 and 7345 rather than using
@@ -152,6 +171,20 @@ is plain HTTP on port 8060 with no pairing and no auth: `POST /keypress/<key>`,
 - **Cleartext HTTP is enabled** because Roku's ECP offers no TLS at all. VIZIO
   traffic still goes over HTTPS.
 - No volume readout yet.
+- **Voice is on-device or nothing.** `createOnDeviceSpeechRecognizer` needs
+  Android 12, and a model the system has actually downloaded. The cloud
+  recognizer would work everywhere and was not used, because this app has
+  never sent a byte past the LAN. Spoken phrases are matched as substrings
+  against a fixed list, longest first, so *volume up* is not read as *up*.
+
+- **Typing and search are Roku-only.** VIZIO's SmartCast API exposes neither,
+  so the Search and Keyboard buttons are hidden on a VIZIO rather than failing
+  when pressed.
+
+- **Drag-to-scroll drops presses rather than queueing them.** Repeats are
+  capped at one per 110 ms; a TV cannot keep up with a fast thumb, and queued
+  presses would outlive the gesture and overshoot what you aimed at.
+
 - **The navigation ring is one accessibility node, not five.** TalkBack
   announces it as a pad rather than offering Up/Down/Left/Right separately.
   Splitting it properly needs an `AccessibilityNodeProvider`, which is on the

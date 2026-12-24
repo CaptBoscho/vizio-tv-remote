@@ -8,8 +8,8 @@ android {
         applicationId = "com.corbin.vizremote"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "1.8"
+        versionCode = 10
+        versionName = "1.9"
     }
     buildTypes {
         release { isMinifyEnabled = false }

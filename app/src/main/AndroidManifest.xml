@@ -7,6 +7,13 @@
       cleartext has to be allowed for a Roku to be reachable. Everything this
       app talks to is a TV on the local network; nothing leaves it.
     -->
+    <!--
+      Voice uses the on-device recognizer only; audio never leaves the phone.
+      See listen() in MainActivity, which refuses rather than falling back to
+      the cloud recognizer when a device has no offline model.
+    -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="true"
