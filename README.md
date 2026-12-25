@@ -10,7 +10,7 @@ Full remote: navigation ring, volume, channel, closed captions, playback,
 power, input switching, and one-tap launching of Netflix, Prime Video and
 Disney+.
 
-Three things a physical remote cannot do:
+Four things a physical remote cannot do:
 
 - **Drag the ring to scroll.** A press still sends one key, but sliding your
   thumb keeps sending them, so a row fourteen tiles deep is one stroke instead
@@ -22,6 +22,15 @@ Three things a physical remote cannot do:
   *go home*, *open Netflix*, or *search bluey* on a Roku. Recognition is
   **on-device only** -- the app refuses to run voice rather than send your
   audio to anyone's cloud, so a phone with no offline model simply says so.
+- **Change a setting without putting a menu on the TV** (VIZIO only). Tap
+  **Controls** for the TV's live state as phone controls: volume as a real
+  slider with the real number on it, mute as a fact rather than a blind
+  toggle, picture mode, backlight, sleep timer, and the whole settings tree
+  underneath. Turning on captions or dropping the backlight at night never
+  interrupts what is playing, which is the one thing a remote structurally
+  cannot manage.
+
+Tap **Remote** to go back to the buttons.
 
 The controls are shape-coded, the way a physical remote is. You find the
 volume rocker because it is tall and the OK button because it is a ring, which
@@ -125,6 +134,23 @@ you hit it: the TV **reports** inputs by their display label (`HDMI-1`,
 (`hdmi1`, `cast`). Sending back the exact string the TV just gave you returns
 `FAILURE`. The app shows the label and sends the CNAME.
 
+The **Controls** tab is not a hand-built settings screen. `GET
+/menu_native/dynamic/tv_settings[/path]` returns the TV's own menu as JSON,
+and every node carries a `TYPE` that names the widget it wants:
+
+| `TYPE` | Drawn as |
+| --- | --- |
+| `T_VALUE_V1`, `T_VALUE_ABS_V1` | slider |
+| `T_LIST_V1`, `T_LIST_X_V1` | picker |
+| `T_MENU_V1` | a row you push into |
+| everything else | a readout |
+
+So the app walks the tree and draws what it is told, which is why a firmware
+update that adds a setting needs no code change here. A slider's bounds and a
+picker's choices come from the parallel `GET /menu_native/static/tv_settings/...`,
+which also returns `ELEMENTS`, `MINIMUM` and `MAXIMUM`. Writes are `PUT` with
+`{"REQUEST":"MODIFY","HASHVAL":...,"VALUE":...}`.
+
 ### Roku
 
 Roku's [ECP](https://developer.roku.com/docs/developer-program/dev-tools/external-control-api.md)
@@ -170,7 +196,24 @@ is not, least of all from another room.
   rather than by setting a value.
 - **Cleartext HTTP is enabled** because Roku's ECP offers no TLS at all. VIZIO
   traffic still goes over HTTPS.
-- No volume readout yet.
+- **Controls is VIZIO-only.** Roku's ECP has no settings API to draw, so the
+  toggle does not appear on a Roku.
+- **A setting the TV will not describe becomes a readout.** If the static
+  endpoint returns no `ELEMENTS`, the row still shows the live value but
+  cannot be changed, rather than guessing at valid choices.
+- **`T_ACTION_V1` nodes are drawn but not tappable.** The ones in this tree
+  are factory resets; none of them want a stray thumb.
+- **The `HASHVAL` is read again immediately before every write.** It goes
+  stale the moment anything changes the TV, this app included, and a stale one
+  is rejected.
+- **The first screen of Controls is a hardcoded shortlist** -- volume, mute,
+  picture mode, backlight, sleep timer. Everything else is reached by walking
+  the tree. A parent path a given TV does not have is skipped in silence.
+- **The settings tree also carries your Wi-Fi SSID, both MAC addresses and the
+  TV's serial number.** The app renders them on your phone and sends them
+  nowhere; `T_PASSWORD_V1` values are not drawn at all.
+- **Sliders send on release, not while dragging.** A drag is dozens of values
+  and the TV would answer every one of them.
 - **Voice is on-device or nothing.** `createOnDeviceSpeechRecognizer` needs
   Android 12, and a model the system has actually downloaded. The cloud
   recognizer would work everywhere and was not used, because this app has

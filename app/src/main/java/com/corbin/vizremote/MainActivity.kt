@@ -19,6 +19,7 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -44,6 +45,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -265,6 +267,33 @@ object Discovery {
 /** The TV reads back a user label ("HDMI-1") but only accepts [cname] ("hdmi1") when set. */
 data class Input(val cname: String, val label: String)
 
+/**
+ * One node of the TV's own settings tree.
+ *
+ * VIZIO ships a self-describing menu: [type] names the widget to draw, so the
+ * phone can render the whole tree without knowing what any of it means.
+ */
+data class Setting(
+    val cname: String, val type: String, val label: String,
+    val value: String?, val hash: Long,
+)
+
+/** Node types worth asking the static tree about: their range or their choices. */
+val WIDGETS = setOf("T_VALUE_V1", "T_VALUE_ABS_V1", "T_LIST_V1", "T_LIST_X_V1")
+
+/**
+ * What belongs on the first screen of the panel: what you reach for mid-show.
+ *
+ * Parent paths rather than full ones, so each is a single GET. A parent this
+ * TV does not have is skipped, which is why the sleep timer is listed twice.
+ */
+val FAVORITES = listOf(
+    "/audio" to listOf("volume", "mute"),
+    "/picture" to listOf("picture_mode", "backlight"),
+    "/system/timers" to listOf("sleep_timer"),
+    "/timers" to listOf("sleep_timer"),
+)
+
 class VizioTv(private val ip: String, private val token: String?) : Remote {
 
     fun call(path: String, body: String?, method: String): JSONObject =
@@ -391,6 +420,42 @@ class VizioTv(private val ip: String, private val token: String?) : Remote {
         )
         val result = r.getJSONObject("STATUS").getString("RESULT")
         require(result == "SUCCESS") { "input $cname: $result" }
+    }
+
+    /** The live settings under [path], e.g. "/audio". Read-only; the TV shows nothing. */
+    fun settings(path: String): List<Setting> {
+        val arr = call("/menu_native/dynamic/tv_settings$path", null, "GET")
+            .optJSONArray("ITEMS") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val o = arr.getJSONObject(i)
+            val cname = o.optString("CNAME").ifEmpty { return@mapNotNull null }
+            Setting(
+                cname, o.optString("TYPE"), o.optString("NAME").ifEmpty { cname },
+                o.opt("VALUE")?.toString(), o.optLong("HASHVAL"),
+            )
+        }
+    }
+
+    /**
+     * The static description of a node: a list's ELEMENTS, a slider's bounds.
+     *
+     * Null rather than an exception when the TV will not say, because a widget
+     * we cannot describe should go quiet, not take the whole screen down.
+     */
+    fun meta(path: String): JSONObject? = runCatching {
+        call("/menu_native/static/tv_settings$path", null, "GET")
+            .getJSONArray("ITEMS").getJSONObject(0)
+    }.getOrNull()
+
+    /** Writes one node. [value] is a number for sliders, a string for lists. */
+    fun put(path: String, hash: Long, value: Any) {
+        val v = if (value is String) JSONObject.quote(value) else value
+        val r = call(
+            "/menu_native/dynamic/tv_settings$path",
+            """{"REQUEST":"MODIFY","HASHVAL":$hash,"VALUE":$v}""", "PUT"
+        )
+        val result = r.getJSONObject("STATUS").getString("RESULT")
+        require(result == "SUCCESS") { "$path: $result" }
     }
 
     /** The TV's own friendly name, e.g. "Living Room". */
@@ -859,6 +924,9 @@ class MainActivity : Activity() {
     private lateinit var note: TextView
     private lateinit var inputRow: LinearLayout
     private lateinit var rokuRow: LinearLayout
+    private lateinit var remoteBody: LinearLayout
+    private lateinit var panelBody: LinearLayout
+    private lateinit var tabs: LinearLayout
     private var speech: SpeechRecognizer? = null
     private var listening = false
     private var cancelling = false
@@ -1340,11 +1408,23 @@ class MainActivity : Activity() {
             gap = 8,
         )
 
+        // Two bodies under one header: the remote as it was, and the panel.
+        // Nothing is shared but the footer, which reports for both.
+        remoteBody = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        panelBody = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        tabs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         fun gap(h: Int) = View(this).also {
-            root.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, dp(h)))
+            remoteBody.addView(it, LinearLayout.LayoutParams(MATCH_PARENT, dp(h)))
         }
 
         root.addView(header)
+        root.addView(tabs)
+        root.addView(remoteBody)
+        root.addView(panelBody)
         // Fixed-size circles, centred: four stretched ovals read as filler,
         // four deliberate discs read as a control cluster.
         val keyRow = LinearLayout(this).apply {
@@ -1361,29 +1441,29 @@ class MainActivity : Activity() {
                 })
             }
         }
-        root.addView(keyRow)
+        remoteBody.addView(keyRow)
         gap(20)
-        root.addView(centre)
+        remoteBody.addView(centre)
         gap(24)
-        root.addView(row(
+        remoteBody.addView(row(
             key("Back", "BACK"), key("Menu", "MENU"),
             key("Exit", "EXIT"), key("Info", "INFO"), key("CC", "CC_TOGGLE"),
             gap = 6,
         ))
         gap(10)
-        root.addView(row(
+        remoteBody.addView(row(
             key("◀◀", "SEEK_BACK"), key("▶", "PLAY"),
             key("❙❙", "PAUSE"), key("▶▶", "SEEK_FWD"),
             gap = 6,
         ))
         gap(10)
-        root.addView(rokuRow)
+        remoteBody.addView(rokuRow)
         gap(22)
-        root.addView(row(*APPS.map { a ->
+        remoteBody.addView(row(*APPS.map { a ->
             pill(a.label, brand = a.brand) { bg { it.launch(a) } }
         }.toTypedArray(), gap = 8))
         gap(14)
-        root.addView(inputRow)
+        remoteBody.addView(inputRow)
         root.addView(note, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             topMargin = dp(20)
@@ -1405,6 +1485,12 @@ class MainActivity : Activity() {
             insets
         }
 
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+            ) { if (!goBack()) finish() }
+        }
+
         load()
     }
 
@@ -1417,6 +1503,7 @@ class MainActivity : Activity() {
             say("Find my TV", Ink.TEXT) { setupDialog() }
             statusDot.background = dot(Ink.MUTED)
             rokuRow.visibility = View.GONE
+            drawTabs()
             return
         }
         val pick = prefs().getString("current", null)
@@ -1425,6 +1512,7 @@ class MainActivity : Activity() {
         remote = tv.remote()
         title.text = tv.label
         rokuRow.visibility = if (tv.brand == "roku") View.VISIBLE else View.GONE
+        if (tv.brand != "vizio") showPanel(false) else drawTabs()
         refreshInputs()
     }
 
@@ -1482,6 +1570,254 @@ class MainActivity : Activity() {
                 })
             }
         }
+    }
+
+    // ---- Controls -----------------------------------------------------------
+    //
+    // VIZIO ships its own UI schema: every node of /menu_native carries a TYPE
+    // naming the widget it wants. So this draws the tree instead of a screen per
+    // setting, and a firmware update that adds a setting turns up on its own.
+    //
+    // None of it puts a menu on the TV, which is the whole point: the backlight
+    // can come down at night without interrupting what is playing.
+
+    private var panelOn = false
+
+    /** Where in the tree the panel is: path to heading, deepest last. */
+    private val panelStack = ArrayList<Pair<String, String>>()
+
+    private data class Row(val parent: String, val s: Setting, val meta: JSONObject?)
+
+    /** The toggle. Hidden on a Roku, which has no settings API to draw. */
+    private fun drawTabs() {
+        tabs.removeAllViews()
+        if (current?.brand != "vizio") return
+        tabs.addView(
+            row(
+                pill("Remote", on = !panelOn) { showPanel(false) },
+                pill("Controls", on = panelOn) { showPanel(true) },
+                gap = 8,
+            ),
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+                .apply { bottomMargin = dp(16) }
+        )
+    }
+
+    private fun showPanel(on: Boolean) {
+        panelOn = on
+        if (!on) panelStack.clear()
+        remoteBody.visibility = if (on) View.GONE else View.VISIBLE
+        panelBody.visibility = if (on) View.VISIBLE else View.GONE
+        drawTabs()
+        if (on) loadPanel()
+    }
+
+    private fun loadPanel() {
+        val path = panelStack.lastOrNull()?.first ?: ""
+        panelBody.removeAllViews()
+        panelBody.addView(panelHint("Reading the TV..."))
+        bg { t ->
+            val tv = t as? VizioTv ?: throw IllegalStateException("Only a VIZIO has these.")
+            var signal = ""
+            val favorites = ArrayList<Row>()
+            if (path.isEmpty()) {
+                // What is actually on the panel right now. Best effort: not every
+                // VIZIO carries this submenu, and it is a garnish either way.
+                signal = runCatching {
+                    val sig = tv.settings("/picture/progaming_engine")
+                        .associate { it.cname to it.value }
+                    listOfNotNull(sig["resolution"], sig["frame_rate"]?.let { "$it fps" })
+                        .joinToString(" \u00b7 ")
+                }.getOrDefault("")
+                for ((parent, cnames) in FAVORITES) {
+                    val found = runCatching { tv.settings(parent) }.getOrNull() ?: continue
+                    for (c in cnames) found.firstOrNull { it.cname == c }?.let {
+                        favorites += Row(parent, it, tv.meta("$parent/$c"))
+                    }
+                }
+            }
+            // ponytail: one static GET per widget, serial on the io thread. A
+            // menu is a dozen of them on a LAN; batch only if a level drags.
+            val here = tv.settings(path).map { n ->
+                Row(path, n, if (n.type in WIDGETS) tv.meta("$path/${n.cname}") else null)
+            }
+            ui.post { drawPanel(signal, favorites.distinctBy { it.s.cname }, here) }
+        }
+    }
+
+    private fun drawPanel(signal: String, favorites: List<Row>, here: List<Row>) {
+        panelBody.removeAllViews()
+        fun add(v: View, top: Int = 8) = panelBody.addView(
+            v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+                .apply { topMargin = dp(top) }
+        )
+        if (panelStack.isEmpty()) {
+            if (signal.isNotEmpty()) add(panelHint(signal), 0)
+            val lead = if (signal.isEmpty()) 0 else 8
+            favorites.forEach { add(widget(it), if (it === favorites.first()) lead else 8) }
+            if (here.isNotEmpty()) add(panelHint("All settings"), 22)
+        } else {
+            add(panelRow("\u2039  " + panelStack.last().second, null) {
+                panelStack.removeAt(panelStack.size - 1)
+                loadPanel()
+            }, 0)
+        }
+        here.forEach { add(widget(it)) }
+        if (favorites.isEmpty() && here.isEmpty()) add(panelHint("Nothing here."), 0)
+    }
+
+    /** Draws whatever the TV said this node is. */
+    private fun widget(r: Row): View = when {
+        r.s.type.startsWith("T_VALUE") -> sliderRow(r)
+        r.s.type == "T_MENU_V1" -> panelRow(r.s.label, "\u203a") {
+            panelStack.add("${r.parent}/${r.s.cname}" to r.s.label)
+            loadPanel()
+        }
+        // The input list is the remote tab's job, and it reads back as a blob.
+        r.s.type.startsWith("T_LIST") && !r.s.type.contains("CURRENT_INPUTS") -> listRow(r)
+        // Everything else is a readout. Actions stay untappable on purpose:
+        // the ones in here are resets, and none of them want a stray thumb.
+        // Some nodes answer with a whole object; a readout shows the head of it
+        // rather than a wall of JSON.
+        else -> panelRow(
+            r.s.label, r.s.value?.takeIf { r.s.type != "T_PASSWORD_V1" }?.take(40), null
+        )
+    }
+
+    private fun sliderRow(r: Row): View {
+        val lo = r.meta?.optInt("MINIMUM", 0) ?: 0
+        val hi = r.meta?.optInt("MAXIMUM", 100) ?: 100
+        val now = (r.s.value?.toIntOrNull() ?: lo).coerceIn(lo, hi)
+        val reading = TextView(this).apply {
+            text = "$now"
+            typeface = medium()
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextColor(Ink.LIVE)
+        }
+        val bar = SeekBar(this).apply {
+            min = lo
+            max = hi
+            progress = now
+            progressTintList = ColorStateList.valueOf(Ink.LIVE)
+            thumbTintList = ColorStateList.valueOf(Ink.LIVE)
+            progressBackgroundTintList = ColorStateList.valueOf(Ink.EDGE)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(b: SeekBar, p: Int, fromUser: Boolean) {
+                    reading.text = "$p"
+                }
+                override fun onStartTrackingTouch(b: SeekBar) {}
+                // On release only. A drag is dozens of values and the TV would
+                // answer every one of them.
+                override fun onStopTrackingTouch(b: SeekBar) {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    write(r, b.progress, refresh = false)
+                }
+            })
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panelFace()
+            setPadding(dp(16), dp(12), dp(16), dp(6))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(label(r.s.label), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(reading)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+    }
+
+    private fun listRow(r: Row): View {
+        val choices = r.meta?.optJSONArray("ELEMENTS")?.let { a ->
+            (0 until a.length()).map { a.optString(it) }
+        }.orEmpty()
+        // A list the TV would not describe is still worth showing. It just
+        // becomes a readout rather than a picker.
+        return panelRow(r.s.label, r.s.value, if (choices.isEmpty()) null else ({
+            AlertDialog.Builder(this)
+                .setTitle(r.s.label)
+                .setItems(choices.toTypedArray()) { _, i -> write(r, choices[i], refresh = true) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            Unit
+        }))
+    }
+
+    /**
+     * Sends one settings change.
+     *
+     * The HASHVAL drawn with goes stale the moment anything writes, this app
+     * included, so the node is read again first rather than trusted.
+     */
+    private fun write(r: Row, value: Any, refresh: Boolean) = bg { t ->
+        val tv = t as VizioTv
+        val path = "${r.parent}/${r.s.cname}"
+        val fresh = tv.settings(r.parent).firstOrNull { it.cname == r.s.cname }
+            ?: throw IllegalStateException("${r.s.label} is gone from the TV")
+        tv.put(path, fresh.hash, value)
+        ui.post {
+            say("${r.s.label}: $value", Ink.LIVE)
+            if (refresh && panelOn) loadPanel()
+        }
+    }
+
+    private fun label(text: String) = TextView(this).apply {
+        this.text = text
+        typeface = medium()
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        setTextColor(Ink.TEXT)
+    }
+
+    private fun panelFace() = GradientDrawable().apply {
+        cornerRadius = dp(16).toFloat()
+        setColor(Ink.SLATE)
+        setStroke(dp(1), Ink.EDGE)
+    }
+
+    private fun panelHint(text: String) = TextView(this).apply {
+        this.text = text
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        setTextColor(Ink.MUTED)
+        setPadding(dp(6), dp(2), dp(6), dp(6))
+    }
+
+    /** A label, what the TV currently says, and sometimes a way to change it. */
+    private fun panelRow(name: String, value: String?, tap: (() -> Unit)?) =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = panelFace()
+            setPadding(dp(16), dp(15), dp(16), dp(15))
+            addView(label(name), LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            if (value != null) addView(TextView(this@MainActivity).apply {
+                text = value
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                setTextColor(if (tap != null) Ink.LIVE else Ink.MUTED)
+            })
+            if (tap != null) {
+                isClickable = true
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    tap()
+                }
+            }
+        }
+
+    /** True when back belonged to the panel. */
+    private fun goBack(): Boolean {
+        if (!panelOn) return false
+        if (panelStack.isEmpty()) showPanel(false)
+        else {
+            panelStack.removeAt(panelStack.size - 1)
+            loadPanel()
+        }
+        return true
+    }
+
+    @Deprecated("Android 15 routes back through OnBackInvokedDispatcher instead.")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (!goBack()) super.onBackPressed()
     }
 
     private fun setupDialog() {
