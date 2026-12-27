@@ -32,6 +32,11 @@ Four things a physical remote cannot do:
 
 Tap **Remote** to go back to the buttons.
 
+There is also a **home screen widget**: volume, mute, play, pause and power,
+without opening anything. Long-press the home screen, pick **Widgets**, find
+**TV Remote**. It sends to whichever TV the app is pointed at, and tapping its
+title opens the app.
+
 The controls are shape-coded, the way a physical remote is. You find the
 volume rocker because it is tall and the OK button because it is a ring, which
 matters when the room is dark and you are not looking at your phone. Pressing
@@ -101,6 +106,21 @@ If the TV stops answering because DHCP moved it, the app says so and the
 message itself is a button: tap it and the app rescans and follows the TV to
 its new address. The pairing token belongs to the install rather than to an
 address, so it survives the move.
+
+### The widget
+
+Widgets are `RemoteViews`, which only understands the basic view set --
+`TextView`, `ImageView`, `Button` and the simple layouts. None of this app's
+controls are any of those: the ring, the rockers and the pills are all drawn in
+`onDraw`. So the widget is a separate XML layout with six plain keys, and it is
+the one part of this app with resource files behind it.
+
+A tap is a `PendingIntent` broadcast back to the provider. Each key needs its
+own `data` Uri, because two `PendingIntent`s that differ only in their extras
+are the same `PendingIntent` as far as the system is concerned -- without the
+Uri, every button sends whichever key was registered last. The send itself
+runs under `goAsync()`, since a receiver is dead the moment `onReceive`
+returns.
 
 ## Build from source
 
@@ -212,6 +232,14 @@ is not, least of all from another room.
 - **The settings tree also carries your Wi-Fi SSID, both MAC addresses and the
   TV's serial number.** The app renders them on your phone and sends them
   nowhere; `T_PASSWORD_V1` values are not drawn at all.
+- **The widget shows no live state.** No volume number, no mute indicator, no
+  TV name beyond the one saved in the app. Reading state means a network call,
+  and a widget that wakes the phone to poll a TV is a bad trade for a readout.
+- **The widget has six keys and no configuration.** It follows whichever TV
+  the app is pointed at rather than letting you pin one widget per TV, which
+  would need a configuration activity.
+- **The widget cannot be pressed by feel.** No haptics, no shape coding, no
+  press animation -- `RemoteViews` offers none of them.
 - **Sliders send on release, not while dragging.** A drag is dozens of values
   and the TV would answer every one of them.
 - **Voice is on-device or nothing.** `createOnDeviceSpeechRecognizer` needs

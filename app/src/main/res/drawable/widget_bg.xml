@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A fixed radius rather than @android:dimen/system_app_widget_background_radius,
+  which the launcher would match but which needs API 31; this app runs from 26.
+-->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/ink_void" />
+    <corners android:radius="20dp" />
+</shape>

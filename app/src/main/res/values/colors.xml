@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  The same palette as Ink in MainActivity.kt, which stays the source of truth.
+  Duplicated here because widget layouts are XML and cannot read Kotlin
+  constants: RemoteViews needs real resources.
+-->
 <resources>
     <color name="ic_bg">#FF101014</color>
+    <color name="ink_void">#FF080A0F</color>
+    <color name="ink_slate">#FF11151D</color>
+    <color name="ink_edge">#FF2B3440</color>
+    <color name="ink_text">#FFE6EAF2</color>
+    <color name="ink_muted">#FF6B7687</color>
+    <color name="ink_live">#FF59D0E8</color>
+    <color name="ink_hot">#FFFF5A6E</color>
 </resources>

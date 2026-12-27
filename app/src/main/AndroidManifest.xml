@@ -31,5 +31,21 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          The home screen widget. Not exported: the only broadcasts it takes are
+          the system's own, which are delivered by explicit component, and this
+          app's own key presses.
+        -->
+        <receiver
+            android:name=".RemoteWidget"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/remote_widget" />
+        </receiver>
     </application>
 </manifest>

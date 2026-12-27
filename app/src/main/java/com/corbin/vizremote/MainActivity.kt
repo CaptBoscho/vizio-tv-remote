@@ -585,6 +585,34 @@ data class Saved(
     }
 }
 
+fun vizPrefs(ctx: Context): android.content.SharedPreferences =
+    ctx.getSharedPreferences("viz", Context.MODE_PRIVATE)
+
+/**
+ * Every TV this phone has been set up with.
+ *
+ * Top-level rather than a method, because the home screen widget needs the same
+ * list and runs in a receiver with no activity anywhere near it.
+ */
+fun savedTvs(ctx: Context): List<Saved> {
+    val raw = vizPrefs(ctx).getString("tvs", null)
+        // Carry forward the single TV that versions before 1.5 stored flat.
+        ?: return listOfNotNull(
+            vizPrefs(ctx).getString("ip", null)?.let {
+                Saved("vizio", it, "TV", vizPrefs(ctx).getString("token", null))
+            }
+        )
+    val arr = JSONArray(raw)
+    return (0 until arr.length()).map { Saved.of(arr.getJSONObject(it)) }
+}
+
+/** The TV the app is pointed at, or null when none is set up. */
+fun currentTv(ctx: Context): Saved? {
+    val list = savedTvs(ctx)
+    val pick = vizPrefs(ctx).getString("current", null)
+    return list.firstOrNull { it.ip == pick } ?: list.firstOrNull()
+}
+
 /**
  * The palette. A dark living room lit by a screen: layered blue-greys rather
  * than black, so raised controls read by their own edge instead of by contrast.
@@ -933,20 +961,9 @@ class MainActivity : Activity() {
     private var remote: Remote? = null
     private var current: Saved? = null
 
-    private fun prefs() = getSharedPreferences("viz", Context.MODE_PRIVATE)
+    private fun prefs() = vizPrefs(this)
 
-    /** Every TV this phone has been set up with. */
-    private fun saved(): List<Saved> {
-        val raw = prefs().getString("tvs", null)
-            // Carry forward the single TV that versions before 1.5 stored flat.
-            ?: return listOfNotNull(
-                prefs().getString("ip", null)?.let {
-                    Saved("vizio", it, "TV", prefs().getString("token", null))
-                }
-            )
-        val arr = JSONArray(raw)
-        return (0 until arr.length()).map { Saved.of(arr.getJSONObject(it)) }
-    }
+    private fun saved(): List<Saved> = savedTvs(this)
 
     private fun store(list: List<Saved>, currentIp: String?) {
         val arr = JSONArray().apply { list.forEach { put(it.json()) } }
@@ -955,6 +972,9 @@ class MainActivity : Activity() {
             .putString("current", currentIp)
             .remove("ip").remove("token")   // the old flat pair, now folded in
             .apply()
+        // The widget shows the TV's name and sends to its address, so it is
+        // wrong until it is told.
+        RemoteWidget.refresh(this)
     }
 
     /**
@@ -1526,6 +1546,7 @@ class MainActivity : Activity() {
             .setItems(labels) { _, i ->
                 if (i == list.size) return@setItems setupDialog()
                 prefs().edit().putString("current", list[i].ip).apply()
+                RemoteWidget.refresh(this)
                 load()
             }
             .setNeutralButton("Forget this one") { _, _ -> forgetCurrent() }
