@@ -75,13 +75,18 @@
             android:text="▶"
             android:contentDescription="Play" />
 
-        <TextView
+        <!-- The glyph, U+23FB, is absent from the system font: see ic_power. -->
+        <ImageView
             android:id="@+id/key_power"
-            style="@style/WidgetKey"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
             android:layout_marginStart="8dp"
             android:background="@drawable/widget_key_hot"
-            android:textColor="@color/ink_hot"
-            android:text="⏻"
+            android:src="@drawable/ic_power"
+            android:scaleType="center"
+            android:clickable="true"
+            android:focusable="true"
             android:contentDescription="Power" />
     </LinearLayout>
 </LinearLayout>
