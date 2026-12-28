@@ -45,6 +45,7 @@
             <TextView
                 android:id="@+id/key_vol_up"
                 style="@style/WidgetKey"
+                android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:text="Vol +"
@@ -53,6 +54,7 @@
             <TextView
                 android:id="@+id/key_vol_down"
                 style="@style/WidgetKey"
+                android:layout_width="match_parent"
                 android:layout_height="0dp"
                 android:layout_weight="1"
                 android:layout_marginTop="8dp"
