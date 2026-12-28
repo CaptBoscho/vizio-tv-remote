@@ -14,12 +14,12 @@ import android.widget.RemoteViews
 import android.widget.Toast
 
 /**
- * The home screen widget: six keys, no app to open.
+ * The home screen widget: volume and a d-pad, no app to open.
  *
  * Everything here is RemoteViews, which only knows the basic view set, so none
  * of the app's drawn controls can appear -- no ring, no rocker, no haptics on
- * press. What is left is the handful of keys worth having on a home screen:
- * the ones you press while already looking at the TV rather than at the phone.
+ * press. The cross is laid out by hand from plain TextViews instead, which is
+ * the closest a widget gets to the thing you navigate with.
  *
  * It holds no state of its own and declares no update period. The only thing
  * that can change is which TV it points at, and the app says when that happens.
@@ -91,14 +91,15 @@ class RemoteWidget : AppWidgetProvider() {
     companion object {
         private const val EXTRA_KEY = "key"
 
-        /** Both brands have all six; a Roku treats play and pause as one toggle. */
+        /** Both brands have all seven under these names. */
         private val KEYS_ON_WIDGET = listOf(
-            R.id.key_vol_down to "VOL_DOWN",
             R.id.key_vol_up to "VOL_UP",
-            R.id.key_mute to "MUTE_TOGGLE",
-            R.id.key_pause to "PAUSE",
-            R.id.key_play to "PLAY",
-            R.id.key_power to "POW_TOGGLE",
+            R.id.key_vol_down to "VOL_DOWN",
+            R.id.key_up to "UP",
+            R.id.key_down to "DOWN",
+            R.id.key_left to "LEFT",
+            R.id.key_right to "RIGHT",
+            R.id.key_ok to "OK",
         )
 
         /** Redraws every placed widget, after the app switches or renames a TV. */

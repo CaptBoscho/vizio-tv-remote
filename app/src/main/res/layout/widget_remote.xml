@@ -2,8 +2,8 @@
 <!--
   The widget, in XML because RemoteViews has no idea what a NavRing is: the
   allowed view set is TextView, ImageView, Button and the basic layouts, so the
-  app's drawn controls cannot come along. Six keys instead, the ones worth
-  having without unlocking into an app: volume, mute, playback, power.
+  app's drawn controls cannot come along. A cross laid out by hand instead,
+  with volume beside it: the keys you press while looking at the TV.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -34,59 +34,88 @@
         android:layout_weight="1"
         android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/key_vol_down"
-            style="@style/WidgetKey"
-            android:text="Vol −"
-            android:contentDescription="Volume down" />
-
-        <TextView
-            android:id="@+id/key_vol_up"
-            style="@style/WidgetKey"
-            android:layout_marginStart="8dp"
-            android:text="Vol +"
-            android:contentDescription="Volume up" />
-
-        <TextView
-            android:id="@+id/key_mute"
-            style="@style/WidgetKey"
-            android:layout_marginStart="8dp"
-            android:text="Mute"
-            android:contentDescription="Mute" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/key_pause"
-            style="@style/WidgetKey"
-            android:text="❙❙"
-            android:contentDescription="Pause" />
-
-        <TextView
-            android:id="@+id/key_play"
-            style="@style/WidgetKey"
-            android:layout_marginStart="8dp"
-            android:text="▶"
-            android:contentDescription="Play" />
-
-        <!-- The glyph, U+23FB, is absent from the system font: see ic_power. -->
-        <ImageView
-            android:id="@+id/key_power"
+        <!-- Volume keeps its own column, the way it keeps its own rocker in
+             the app: it is the one thing you reach for without looking. -->
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/key_vol_up"
+                style="@style/WidgetKey"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:text="Vol +"
+                android:contentDescription="Volume up" />
+
+            <TextView
+                android:id="@+id/key_vol_down"
+                style="@style/WidgetKey"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginTop="8dp"
+                android:text="Vol −"
+                android:contentDescription="Volume down" />
+        </LinearLayout>
+
+        <!-- The cross. Up and Down span its full width so the shape reads as a
+             cross rather than a grid, and so they are the easiest to hit. -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="2"
             android:layout_marginStart="8dp"
-            android:background="@drawable/widget_key_hot"
-            android:src="@drawable/ic_power"
-            android:scaleType="center"
-            android:clickable="true"
-            android:focusable="true"
-            android:contentDescription="Power" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/key_up"
+                style="@style/WidgetKey"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:text="▲"
+                android:contentDescription="Up" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/key_left"
+                    style="@style/WidgetKey"
+                    android:text="◀"
+                    android:contentDescription="Left" />
+
+                <TextView
+                    android:id="@+id/key_ok"
+                    style="@style/WidgetKey"
+                    android:layout_marginStart="8dp"
+                    android:textColor="@color/ink_live"
+                    android:text="OK"
+                    android:contentDescription="Select" />
+
+                <TextView
+                    android:id="@+id/key_right"
+                    style="@style/WidgetKey"
+                    android:layout_marginStart="8dp"
+                    android:text="▶"
+                    android:contentDescription="Right" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/key_down"
+                style="@style/WidgetKey"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginTop="8dp"
+                android:text="▼"
+                android:contentDescription="Down" />
+        </LinearLayout>
     </LinearLayout>
 </LinearLayout>

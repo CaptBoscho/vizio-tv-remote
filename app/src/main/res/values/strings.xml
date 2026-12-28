@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="widget_description">Volume, mute and power for your TV, without opening the app.</string>
+    <string name="widget_description">Volume and a d-pad for your TV, without opening the app.</string>
 </resources>

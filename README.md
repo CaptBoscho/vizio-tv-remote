@@ -32,8 +32,8 @@ Four things a physical remote cannot do:
 
 Tap **Remote** to go back to the buttons.
 
-There is also a **home screen widget**: volume, mute, play, pause and power,
-without opening anything. Long-press the home screen, pick **Widgets**, find
+There is also a **home screen widget**: volume, and a cross for up, down,
+left, right and select, without opening anything. Long-press the home screen, pick **Widgets**, find
 **TV Remote**. It sends to whichever TV the app is pointed at, and tapping its
 title opens the app.
 
@@ -112,8 +112,9 @@ address, so it survives the move.
 Widgets are `RemoteViews`, which only understands the basic view set --
 `TextView`, `ImageView`, `Button` and the simple layouts. None of this app's
 controls are any of those: the ring, the rockers and the pills are all drawn in
-`onDraw`. So the widget is a separate XML layout with six plain keys, and it is
-the one part of this app with resource files behind it.
+`onDraw`. So the widget is a separate XML layout, with the cross laid out by
+hand from plain `TextView`s, and it is the one part of this app with resource
+files behind it.
 
 A tap is a `PendingIntent` broadcast back to the provider. Each key needs its
 own `data` Uri, because two `PendingIntent`s that differ only in their extras
@@ -235,7 +236,7 @@ is not, least of all from another room.
 - **The widget shows no live state.** No volume number, no mute indicator, no
   TV name beyond the one saved in the app. Reading state means a network call,
   and a widget that wakes the phone to poll a TV is a bad trade for a readout.
-- **The widget has six keys and no configuration.** It follows whichever TV
+- **The widget has seven keys and no configuration.** It follows whichever TV
   the app is pointed at rather than letting you pin one widget per TV, which
   would need a configuration activity.
 - **The widget cannot be pressed by feel.** No haptics, no shape coding, no
