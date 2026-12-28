@@ -221,7 +221,13 @@ is not, least of all from another room.
   toggle does not appear on a Roku.
 - **A setting the TV will not describe becomes a readout.** If the static
   endpoint returns no `ELEMENTS`, the row still shows the live value but
-  cannot be changed, rather than guessing at valid choices.
+  cannot be changed, rather than guessing at valid choices. The picture mode
+  is the one exception: it is a `T_LIST_X_V1` and this firmware answers for it
+  without `ELEMENTS`, so its choices come from `SYSTEM_PICTURE_MODES` in
+  `deviceinfo` instead.
+- **Some nodes answer with their own type name.** The headphones action
+  reports a `VALUE` of `T_ACTION_V1`, so a readout drops a value that merely
+  repeats the type.
 - **`T_ACTION_V1` nodes are drawn but not tappable.** The ones in this tree
   are factory resets; none of them want a stray thumb.
 - **The `HASHVAL` is read again immediately before every write.** It goes

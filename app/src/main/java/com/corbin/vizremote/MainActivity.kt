@@ -447,6 +447,14 @@ class VizioTv(private val ip: String, private val token: String?) : Remote {
             .getJSONArray("ITEMS").getJSONObject(0)
     }.getOrNull()
 
+    /** The picture modes this TV offers, which the settings tree will not name. */
+    fun pictureModes(): List<String> {
+        val a = call("/state/device/deviceinfo", null, "GET")
+            .getJSONArray("ITEMS").getJSONObject(0).getJSONObject("VALUE")
+            .optJSONArray("SYSTEM_PICTURE_MODES") ?: return emptyList()
+        return (0 until a.length()).map { a.getString(it) }
+    }
+
     /** Writes one node. [value] is a number for sliders, a string for lists. */
     fun put(path: String, hash: Long, value: Any) {
         val v = if (value is String) JSONObject.quote(value) else value
@@ -1653,17 +1661,31 @@ class MainActivity : Activity() {
                 for ((parent, cnames) in FAVORITES) {
                     val found = runCatching { tv.settings(parent) }.getOrNull() ?: continue
                     for (c in cnames) found.firstOrNull { it.cname == c }?.let {
-                        favorites += Row(parent, it, tv.meta("$parent/$c"))
+                        favorites += Row(parent, it, describe(tv, "$parent/$c", it))
                     }
                 }
             }
             // ponytail: one static GET per widget, serial on the io thread. A
             // menu is a dozen of them on a LAN; batch only if a level drags.
             val here = tv.settings(path).map { n ->
-                Row(path, n, if (n.type in WIDGETS) tv.meta("$path/${n.cname}") else null)
+                Row(path, n, if (n.type in WIDGETS) describe(tv, "$path/${n.cname}", n) else null)
             }
             ui.post { drawPanel(signal, favorites.distinctBy { it.s.cname }, here) }
         }
+    }
+
+    /**
+     * What the static tree says about a node, plus what it leaves out.
+     *
+     * The picture mode is a T_LIST_X_V1 and this firmware answers for it
+     * without ELEMENTS, which would leave the one setting people actually
+     * change as a readout. deviceinfo names the modes, so ask there instead.
+     */
+    private fun describe(tv: VizioTv, path: String, s: Setting): JSONObject? {
+        val m = tv.meta(path)
+        if (s.cname != "picture_mode" || m?.optJSONArray("ELEMENTS") != null) return m
+        val modes = runCatching { tv.pictureModes() }.getOrNull().orEmpty()
+        return if (modes.isEmpty()) m else (m ?: JSONObject()).put("ELEMENTS", JSONArray(modes))
     }
 
     private fun drawPanel(signal: String, favorites: List<Row>, here: List<Row>) {
@@ -1698,10 +1720,12 @@ class MainActivity : Activity() {
         r.s.type.startsWith("T_LIST") && !r.s.type.contains("CURRENT_INPUTS") -> listRow(r)
         // Everything else is a readout. Actions stay untappable on purpose:
         // the ones in here are resets, and none of them want a stray thumb.
-        // Some nodes answer with a whole object; a readout shows the head of it
-        // rather than a wall of JSON.
+        // Some nodes answer with a whole object, and some answer with their own
+        // type name. Neither is worth putting in front of anyone.
         else -> panelRow(
-            r.s.label, r.s.value?.takeIf { r.s.type != "T_PASSWORD_V1" }?.take(40), null
+            r.s.label,
+            r.s.value?.takeIf { r.s.type != "T_PASSWORD_V1" && it != r.s.type }?.take(40),
+            null,
         )
     }
 
