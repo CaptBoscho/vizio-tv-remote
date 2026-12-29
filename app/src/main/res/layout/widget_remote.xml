@@ -3,7 +3,7 @@
   The widget, in XML because RemoteViews has no idea what a NavRing is: the
   allowed view set is TextView, ImageView, Button and the basic layouts, so the
   app's drawn controls cannot come along. A cross laid out by hand instead,
-  with volume beside it: the keys you press while looking at the TV.
+  with volume and back beside it: the keys you press while looking at the TV.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
@@ -60,6 +60,16 @@
                 android:layout_marginTop="8dp"
                 android:text="Vol −"
                 android:contentDescription="Volume down" />
+
+            <TextView
+                android:id="@+id/key_back"
+                style="@style/WidgetKey"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:layout_marginTop="8dp"
+                android:text="Back"
+                android:contentDescription="Back" />
         </LinearLayout>
 
         <!-- The cross. Up and Down span its full width so the shape reads as a

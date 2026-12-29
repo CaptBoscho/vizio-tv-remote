@@ -32,8 +32,8 @@ Four things a physical remote cannot do:
 
 Tap **Remote** to go back to the buttons.
 
-There is also a **home screen widget**: volume, and a cross for up, down,
-left, right and select, without opening anything. Long-press the home screen, pick **Widgets**, find
+There is also a **home screen widget**: volume and back, and a cross for up,
+down, left, right and select, without opening anything. Long-press the home screen, pick **Widgets**, find
 **TV Remote**. It sends to whichever TV the app is pointed at, and tapping its
 title opens the app.
 
@@ -242,7 +242,7 @@ is not, least of all from another room.
 - **The widget shows no live state.** No volume number, no mute indicator, no
   TV name beyond the one saved in the app. Reading state means a network call,
   and a widget that wakes the phone to poll a TV is a bad trade for a readout.
-- **The widget has seven keys and no configuration.** It follows whichever TV
+- **The widget has eight keys and no configuration.** It follows whichever TV
   the app is pointed at rather than letting you pin one widget per TV, which
   would need a configuration activity.
 - **The widget cannot be pressed by feel.** No haptics, no shape coding, no

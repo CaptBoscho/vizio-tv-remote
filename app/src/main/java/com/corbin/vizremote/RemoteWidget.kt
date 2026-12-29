@@ -14,7 +14,7 @@ import android.widget.RemoteViews
 import android.widget.Toast
 
 /**
- * The home screen widget: volume and a d-pad, no app to open.
+ * The home screen widget: volume, back and a d-pad, no app to open.
  *
  * Everything here is RemoteViews, which only knows the basic view set, so none
  * of the app's drawn controls can appear -- no ring, no rocker, no haptics on
@@ -91,10 +91,11 @@ class RemoteWidget : AppWidgetProvider() {
     companion object {
         private const val EXTRA_KEY = "key"
 
-        /** Both brands have all seven under these names. */
+        /** Both brands have all eight under these names. */
         private val KEYS_ON_WIDGET = listOf(
             R.id.key_vol_up to "VOL_UP",
             R.id.key_vol_down to "VOL_DOWN",
+            R.id.key_back to "BACK",
             R.id.key_up to "UP",
             R.id.key_down to "DOWN",
             R.id.key_left to "LEFT",
